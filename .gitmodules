@@ -10,3 +10,9 @@
 [submodule "serbia-law"]
 	path = serbia-law
 	url = https://github.com/lexifina/serbia-law.git
+[submodule "LLMs-from-scratch"]
+	path = LLMs-from-scratch
+	url = git@github.com:rasbt/LLMs-from-scratch.git
+[submodule "llms-from-scratch"]
+	path = llms-from-scratch
+	url = git@github.com:rasbt/LLMs-from-scratch.git
