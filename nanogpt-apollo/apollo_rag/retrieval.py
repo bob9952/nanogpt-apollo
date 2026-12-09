@@ -11,6 +11,7 @@ from .chroma import chroma_errors, connect
 from .index import check_collection, check_kind, collection_settings
 from .ollama import ContextTooLong
 from .ranking import RANKERS, bm25, reciprocal_rank_fusion
+from .rerank import rerank_scores, rubric_adjustment
 from .support import BALANCE_FOCUS, STOCK_FOCUS, reviewed_passages
 
 
@@ -324,10 +325,10 @@ def routed_candidates(chunks, forms, topic, dense, lexical, limit):
 
     def order(identifier):
         chunk = chunks[identifier]
-        section = set(route_terms(chunk.get("section") or ""))
         body = set(route_terms(chunk["text"]))
+        delta = rubric_adjustment(chunk, topic, terms, route_terms)
         return (*(-count for count in exact.get(identifier, (0, 0))), -matching_facts(terms, body),
-                -(scores[identifier] + (0.003 if terms & section else 0)), identifier)
+                -(scores[identifier] + delta), identifier)
 
     return sorted(scores, key=order), scores, set(exact)
 
@@ -483,6 +484,7 @@ def search(corpus, collection, query, ollama, *, top_k=3, kind="both",
                     dense_ranks = [shortlist_ids(scored) for scored in vector_lists]
                     lexical_ranks = [shortlist_ids(scored) for scored in lexical_lists]
                     scores = reciprocal_rank_fusion(*dense_ranks, *lexical_ranks)
+                    scores = rerank_scores(selected, query, scores, route_terms, shortlist=shortlist)
                     for (label, phrase), dense, lexical in zip(focuses, dense_ranks[1:], lexical_ranks[1:]):
                         # Require lexical support before reserving a place for a symptom.
                         if not lexical:

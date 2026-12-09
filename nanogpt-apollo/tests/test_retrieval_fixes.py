@@ -64,3 +64,26 @@ def test_query_topics_ignores_generic_filler_followups():
     assert query_topics("Sta ako imam na jednoj fakturi artikle koji pripdaju razlitioj poreskoj grupi? Koji dokument pravim ? Koje su mi opcije ?") == (
         "Sta ako imam na jednoj fakturi artikle koji pripdaju razlitioj poreskoj grupi",
     )
+
+
+def test_stage2_rubric_reranker_demotes_unrequested_niche_domains_and_lorem():
+    from apollo_rag.rerank import rerank_scores
+    from apollo_rag.retrieval import route_terms
+
+    chunks = {
+        "insurance": make_chunk("insurance", "Dugme Storniraj stornira polisu auto osiguranja posle štampe.", section="Storniranje polise"),
+        "invoice": make_chunk("invoice", "Storno fakture poništava izdatu fakturu novim storno dokumentom.", section="Storno fakture"),
+        "dairy": make_chunk("dairy", "Obračun otkupa mleka po otkupnim stanicama i proizvođačima DEDUCTION PREMIUM.", section="Otkup mleka"),
+        "popis": make_chunk("popis", "Na popisu se upoređuje stvarno i knjigovodstveno stanje zaliha.", section="Popis zaliha"),
+        "lorem": make_chunk("lorem", "Lorem ipsum dolor sit amet, consectetur adipiscing elit.", section="2.1.2 SLC001M001"),
+    }
+    # Even if Stage-1 RRF slightly favored insurance/dairy/lorem, Stage-2 demotes them for general ERP queries.
+    storno_scores = rerank_scores(chunks, "sta znaci storno fakture?", {"insurance": 0.030, "invoice": 0.025, "lorem": 0.032}, route_terms)
+    assert storno_scores["invoice"] > storno_scores["insurance"] > storno_scores["lorem"]
+
+    popis_scores = rerank_scores(chunks, "na popisu imam jedan komad vise", {"dairy": 0.030, "popis": 0.025}, route_terms)
+    assert popis_scores["popis"] > popis_scores["dairy"]
+
+    # When the user DOES ask about insurance policy cancellation, no penalty is applied.
+    polisa_scores = rerank_scores(chunks, "kako da storniram polisu osiguranja?", {"insurance": 0.030, "invoice": 0.025}, route_terms)
+    assert polisa_scores["insurance"] > polisa_scores["invoice"]

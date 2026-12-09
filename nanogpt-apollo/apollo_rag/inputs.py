@@ -294,6 +294,12 @@ def clean_manual(lines):
             reason = "table-of-contents-entry"
         elif text.casefold() in {"table of contents", "contents", "sadržaj", "sadrzaj"}:
             reason = "table-of-contents-heading"
+        elif re.search(
+            r"\b(?:lorem\s+ipsum|dolor\s+sit\s+amet|consectetur\s+adipiscing|"
+            r"sed\s+do\s+eiusmod|tempor\s+incididunt|ut\s+labore\s+et\s+dolore)\b",
+            text, re.I,
+        ):
+            reason = "placeholder-lorem-ipsum"
         if reason:
             removed.append({"line_start": line.number, "line_end": line.number,
                             "page": line.page, "reason": reason})
