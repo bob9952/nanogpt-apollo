@@ -167,7 +167,7 @@ MANUAL_SCOPES = {
 }
 ROUTING_STOPWORDS = IGNORED_WORDS | frozenset(
     "mi moj moja mom mojoj sam smo ne nema nisu nisam je su dajte reci sada prvo "
-    "trazim gresku problem proverim provjerim radim naci nadjem nadem nasao nasla "
+    "trazim gresku problem proverim provjerim radim pravim naci nadjem nadem nasao nasla "
     "zelim uputis vidim proveriti provjeriti uporedim opcije koliko stane".split()
 )
 ROUTING_ALIASES = {

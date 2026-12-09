@@ -54,3 +54,13 @@ def test_serbian_aliases_and_inflection_stems_connect_cases():
     q_terms = set(lexical_terms("kupac mi nije platio otvorenu fakturu"))
     doc_terms = set(lexical_terms("Pregled otvorenih stavki kupaca i zatvaranje faktura uplatom."))
     assert {"customer", "payment", "invoice", "#otvor"} <= (q_terms & doc_terms)
+
+
+def test_query_topics_ignores_generic_filler_followups():
+    from apollo_rag.retrieval import query_topics
+    assert query_topics("Dokument mi nije u ravnotezi za 0.01 din gde da trazim gresku? Sta da radim ?") == (
+        "Dokument mi nije u ravnotezi za 0.01 din gde da trazim gresku",
+    )
+    assert query_topics("Sta ako imam na jednoj fakturi artikle koji pripdaju razlitioj poreskoj grupi? Koji dokument pravim ? Koje su mi opcije ?") == (
+        "Sta ako imam na jednoj fakturi artikle koji pripdaju razlitioj poreskoj grupi",
+    )
