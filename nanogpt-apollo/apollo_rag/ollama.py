@@ -233,7 +233,7 @@ class OpenAIChat:
             "max_tokens": self.num_predict,
             "stream": True,
         }
-        if "generativelanguage.googleapis.com" in self.completions_url:
+        if "generativelanguage.googleapis.com" in self.completions_url and self.chat_model.startswith("gemini-"):
             payload["reasoning_effort"] = "low"
         done = False
         finish_reason = None
