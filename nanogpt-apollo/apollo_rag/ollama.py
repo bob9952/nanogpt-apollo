@@ -207,11 +207,11 @@ class OpenAIChat:
         self.num_ctx = num_ctx
         self.num_predict = num_predict
         base = endpoint.rstrip("/")
-        self.completions_path = "" if base.endswith("/chat/completions") else "/chat/completions"
+        self.completions_url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        self.client = httpx.Client(base_url=base, headers=headers,
+        self.client = httpx.Client(headers=headers,
                                    timeout=httpx.Timeout(120, connect=10), transport=transport)
 
     def __enter__(self):
@@ -236,7 +236,7 @@ class OpenAIChat:
         finish_reason = None
         line_number = 0
         try:
-            with self.client.stream("POST", self.completions_path, json=payload) as response:
+            with self.client.stream("POST", self.completions_url, json=payload) as response:
                 if response.is_error:
                     raise RuntimeError(
                         f"Chat API HTTP {response.status_code}; check --chat-url, --model, and APOLLO_CHAT_API_KEY / GEMINI_API_KEY"
