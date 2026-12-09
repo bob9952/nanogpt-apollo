@@ -126,3 +126,35 @@ def test_custom_embed_model_dimension_and_plain_prefix():
     assert bge["algorithm"] == PLAIN_ALGORITHM
     assert bge["embedding_model"] == "bge-m3:latest"
     assert bge["dimension"] == 1024
+
+
+def test_openai_compatible_chat_streams_sse_and_redacts_errors():
+    from apollo_rag.ollama import OpenAIChat
+
+    seen = []
+    sse = (
+        'data: {"choices":[{"delta":{"content":"Otvorite "},"finish_reason":null}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"LIN001M001 [P1]."},"finish_reason":"stop"}]}\n\n'
+        'data: [DONE]\n\n'
+    )
+
+    def respond(request):
+        seen.append((str(request.url), request.headers.get("authorization"), json.loads(request.content)))
+        return httpx.Response(200, text=sse)
+
+    with OpenAIChat("https://generativelanguage.googleapis.com/v1beta/openai",
+                    chat_model="gemini-2.5-flash", api_key="test-secret-key",
+                    num_ctx=8192, num_predict=512, transport=httpx.MockTransport(respond)) as chat:
+        chunks = list(chat.generate("user prompt", "system prompt"))
+
+    assert seen[0][0] == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    assert seen[0][1] == "Bearer test-secret-key"
+    assert seen[0][2]["model"] == "gemini-2.5-flash"
+    assert "".join(c["response"] for c in chunks) == "Otvorite LIN001M001 [P1]."
+    assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "stop"
+
+    with OpenAIChat("https://example.invalid/v1", chat_model="gemini-2.5-flash", api_key="secret-xyz",
+                    transport=httpx.MockTransport(lambda req: httpx.Response(401, text="secret-xyz invalid"))) as chat:
+        with pytest.raises(RuntimeError, match="HTTP 401") as err:
+            list(chat.generate("p", "s"))
+        assert "secret-xyz" not in str(err.value)

@@ -20,6 +20,10 @@ services:
       APOLLO_EMBED_MODEL: ${APOLLO_EMBED_MODEL:-qllama/multilingual-e5-small:q8_0}
       APOLLO_EMBED_DIM: ${APOLLO_EMBED_DIM:-384}
       APOLLO_EMBED_PREFIX: ${APOLLO_EMBED_PREFIX:-e5}
+      APOLLO_NUM_CTX: ${APOLLO_NUM_CTX:-4096}
+      APOLLO_CHAT_URL: ${APOLLO_CHAT_URL:-}
+      APOLLO_CHAT_API_KEY: ${APOLLO_CHAT_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       NO_PROXY: "*"
       no_proxy: "*"
     volumes:

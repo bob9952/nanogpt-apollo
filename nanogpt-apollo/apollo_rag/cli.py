@@ -10,7 +10,7 @@ from .index import build_index
 from .chroma import chroma_errors, connect
 from .ollama import (
     CHAT_MODEL, DEFAULT_URL, DIMENSION, EMBED_MODEL, EMBED_PREFIX, EMBED_PREFIXES,
-    NUM_CTX, NUM_PREDICT, Ollama,
+    NUM_CTX, NUM_PREDICT, Ollama, OpenAIChat,
 )
 from .retrieval import search
 from .answers import ask, print_answer_details
@@ -58,6 +58,8 @@ def main(argv=None):
         if name in {"doctor", "ask", "evaluate"}:
             command.add_argument("--model", default=CHAT_MODEL, help="exact local Ollama chat model tag")
         if name in {"ask", "evaluate"}:
+            command.add_argument("--chat-url", default=os.environ.get("APOLLO_CHAT_URL", ""),
+                                 help="optional OpenAI-compatible chat base URL (e.g. Gemini API or Modal vLLM); API key read from APOLLO_CHAT_API_KEY or GEMINI_API_KEY")
             command.add_argument("--num-ctx", type=int,
                                  default=os.environ.get("APOLLO_NUM_CTX", str(NUM_CTX)),
                                  help=f"Ollama context window budget (default {NUM_CTX})")
@@ -104,66 +106,75 @@ def main(argv=None):
         else:
             endpoint = args.pop("ollama_url")
             chat_model = args.pop("model", CHAT_MODEL)
+            chat_url = args.pop("chat_url", "").strip()
             embed_model = args.pop("embed_model", EMBED_MODEL)
             dimension = args.pop("embed_dim", DIMENSION)
             embed_prefix = args.pop("embed_prefix", EMBED_PREFIX)
             num_ctx = args.pop("num_ctx", NUM_CTX)
             num_predict = args.pop("num_predict", NUM_PREDICT)
+            api_key = os.environ.get("APOLLO_CHAT_API_KEY") or os.environ.get("GEMINI_API_KEY") or ""
             with Ollama(endpoint, chat_model=chat_model, embed_model=embed_model,
                         dimension=dimension, embed_prefix=embed_prefix,
                         num_ctx=num_ctx, num_predict=num_predict) as ollama:
-                if operation == "doctor":
-                    with chroma_errors():
-                        heartbeat = connect(args["chroma_host"], args["chroma_port"]).heartbeat()
-                    print(f"Chroma heartbeat: {heartbeat}.")
-                    status = ollama.doctor()
-                    print(f"Ollama {status['version']} is ready.")
-                    for name, digest in status["models"].items():
-                        print(f"{name}: {digest}")
-                elif operation == "index":
-                    def progress(done, total):
-                        print(f"Indexed or reused {done}/{total} chunks.", file=sys.stderr, flush=True)
+                chat_client = OpenAIChat(chat_url, chat_model=chat_model, api_key=api_key,
+                                         num_ctx=num_ctx, num_predict=num_predict) if chat_url else None
+                try:
+                    if operation == "doctor":
+                        with chroma_errors():
+                            heartbeat = connect(args["chroma_host"], args["chroma_port"]).heartbeat()
+                        print(f"Chroma heartbeat: {heartbeat}.")
+                        status = ollama.doctor()
+                        print(f"Ollama {status['version']} is ready.")
+                        for name, digest in status["models"].items():
+                            print(f"{name}: {digest}")
+                    elif operation == "index":
+                        def progress(done, total):
+                            print(f"Indexed or reused {done}/{total} chunks.", file=sys.stderr, flush=True)
 
-                    status = build_index(ollama=ollama, progress=progress, **args)
-                    print(f"Indexed {status['chunk_count']} {status['kind']} chunks; {status['reused']} reused; {status['embedding_requests']} embedding requests.")
-                    print(f"Corpus fingerprint: {status['corpus_fingerprint']}")
-                elif operation == "evaluate":
-                    cases = load_cases(args.pop("cases"))
-                    case_ids = set(args.pop("case_ids"))
-                    domain = args.pop("domain")
-                    if not case_ids <= {case["id"] for case in cases}:
-                        raise ValueError("Unknown benchmark case ID; see the cases file")
-                    cases = [case for case in cases if (not case_ids or case["id"] in case_ids)
-                             and (domain is None or case["domain"] == domain)]
-                    if not cases:
-                        raise ValueError("No benchmark cases match those filters")
-                    def progress(number, total, case_id):
-                        print(f"Evaluating {number}/{total} {case_id}", file=sys.stderr, flush=True)
+                        status = build_index(ollama=ollama, progress=progress, **args)
+                        print(f"Indexed {status['chunk_count']} {status['kind']} chunks; {status['reused']} reused; {status['embedding_requests']} embedding requests.")
+                        print(f"Corpus fingerprint: {status['corpus_fingerprint']}")
+                    elif operation == "evaluate":
+                        cases = load_cases(args.pop("cases"))
+                        case_ids = set(args.pop("case_ids"))
+                        domain = args.pop("domain")
+                        if not case_ids <= {case["id"] for case in cases}:
+                            raise ValueError("Unknown benchmark case ID; see the cases file")
+                        cases = [case for case in cases if (not case_ids or case["id"] in case_ids)
+                                 and (domain is None or case["domain"] == domain)]
+                        if not cases:
+                            raise ValueError("No benchmark cases match those filters")
+                        def progress(number, total, case_id):
+                            print(f"Evaluating {number}/{total} {case_id}", file=sys.stderr, flush=True)
 
-                    report = evaluate(cases, ollama=ollama, progress=progress, **args)
-                    print(json.dumps(report, ensure_ascii=False, indent=2))
-                elif operation == "ask":
-                    if chat_model not in ollama.models():
-                        raise ValueError("Chat model is missing or remote; use a local tag from ollama list")
-                    status = ask(ollama=ollama, on_text=lambda text: print(text, end="", flush=True), **args)
-                    print_answer_details(status)
-                    if status["error"]:
-                        raise RuntimeError(status["error"])
-                else:
-                    status = search(ollama=ollama, **args)
-                    for number, result in enumerate(status["results"], 1):
-                        pages = (f"pages {result['page_start']}-{result['page_end']} "
-                                 if result["kind"] == "manual" else "")
-                        cosine = f"{result['vector_score']:.6f}" if result['vector_score'] is not None else "n/a"
-                        print(f"[{number}] {result['kind']} {result['path']}:{result['line_start']}-{result['line_end']} "
-                              f"{pages}score={result['score']:.6f} cosine={cosine} id={result['id']}")
-                        if result.get("scope"):
-                            print("    " + " | ".join(filter(None, (result.get("section"), result["scope"]))))
-                        print(result["text"])
-                        print()
-                    if status.get("uncovered_topics"):
-                        print("Teme bez ciljanog dokaza: " + " | ".join(status["uncovered_topics"]))
-                    print(f"Retrieved {len(status['results'])} passages in {status['elapsed_seconds']:.3f}s.")
+                        report = evaluate(cases, ollama=ollama, chat=chat_client, progress=progress, **args)
+                        print(json.dumps(report, ensure_ascii=False, indent=2))
+                    elif operation == "ask":
+                        if chat_client is None and chat_model not in ollama.models():
+                            raise ValueError("Chat model is missing or remote; use a local tag from ollama list or set --chat-url")
+                        status = ask(ollama=ollama, chat=chat_client,
+                                     on_text=lambda text: print(text, end="", flush=True), **args)
+                        print_answer_details(status)
+                        if status["error"]:
+                            raise RuntimeError(status["error"])
+                    else:
+                        status = search(ollama=ollama, **args)
+                        for number, result in enumerate(status["results"], 1):
+                            pages = (f"pages {result['page_start']}-{result['page_end']} "
+                                     if result["kind"] == "manual" else "")
+                            cosine = f"{result['vector_score']:.6f}" if result['vector_score'] is not None else "n/a"
+                            print(f"[{number}] {result['kind']} {result['path']}:{result['line_start']}-{result['line_end']} "
+                                  f"{pages}score={result['score']:.6f} cosine={cosine} id={result['id']}")
+                            if result.get("scope"):
+                                print("    " + " | ".join(filter(None, (result.get("section"), result["scope"]))))
+                            print(result["text"])
+                            print()
+                        if status.get("uncovered_topics"):
+                            print("Teme bez ciljanog dokaza: " + " | ".join(status["uncovered_topics"]))
+                        print(f"Retrieved {len(status['results'])} passages in {status['elapsed_seconds']:.3f}s.")
+                finally:
+                    if chat_client is not None:
+                        chat_client.client.close()
     except (OSError, ValueError, RuntimeError):
         # Known diagnostics never echo server bodies, credentials, or file text.
         error = sys.exc_info()[1]

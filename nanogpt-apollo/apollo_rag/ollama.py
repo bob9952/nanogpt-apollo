@@ -182,3 +182,91 @@ class Ollama:
             raise RuntimeError(f"Ollama generation transport failure ({type(error).__name__}) after stream line {line_number}; check endpoint and server logs") from None
         if not done:
             raise RuntimeError(f"Ollama generation incomplete after stream line {line_number}; missing done record; retry or inspect server logs")
+
+
+class OpenAIChat:
+    """Minimal OpenAI-compatible streaming chat client (Gemini API, Modal vLLM, OpenRouter, OpenAI)."""
+
+    def __init__(self, endpoint, *, chat_model, api_key="", num_ctx=NUM_CTX,
+                 num_predict=NUM_PREDICT, transport=None):
+        try:
+            url = urlsplit(endpoint)
+            valid = (url.scheme in {"http", "https"} and url.hostname and url.port != 0
+                     and not url.username and not url.password and not url.query and not url.fragment)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("Use an http(s) --chat-url without credentials, query, or fragment")
+        if not isinstance(chat_model, str) or not chat_model.strip():
+            raise ValueError("--model must be a nonempty chat model name")
+        if type(num_ctx) is not int or not 512 <= num_ctx <= 131072:
+            raise ValueError("--num-ctx must be between 512 and 131072 tokens")
+        if type(num_predict) is not int or not 1 <= num_predict < num_ctx:
+            raise ValueError(f"--num-predict must be between 1 and {num_ctx - 1} tokens")
+        self.chat_model = chat_model
+        self.num_ctx = num_ctx
+        self.num_predict = num_predict
+        base = endpoint.rstrip("/")
+        self.completions_path = "" if base.endswith("/chat/completions") else "/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        self.client = httpx.Client(base_url=base, headers=headers,
+                                   timeout=httpx.Timeout(120, connect=10), transport=transport)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.client.close()
+
+    def generate(self, prompt, system):
+        """Yield Ollama-shaped records from an OpenAI-compatible SSE stream."""
+        payload = {
+            "model": self.chat_model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0,
+            "max_tokens": self.num_predict,
+            "stream": True,
+        }
+        done = False
+        finish_reason = None
+        line_number = 0
+        try:
+            with self.client.stream("POST", self.completions_path, json=payload) as response:
+                if response.is_error:
+                    raise RuntimeError(
+                        f"Chat API HTTP {response.status_code}; check --chat-url, --model, and APOLLO_CHAT_API_KEY / GEMINI_API_KEY"
+                    )
+                for line_number, line in enumerate(response.iter_lines(), 1):
+                    text_line = line.strip()
+                    if not text_line or not text_line.startswith("data:"):
+                        continue
+                    data = text_line[len("data:"):].strip()
+                    if data == "[DONE]":
+                        done = True
+                        yield {"response": "", "done": True, "done_reason": finish_reason or "stop"}
+                        break
+                    try:
+                        record = json.loads(data)
+                    except (ValueError, TypeError):
+                        raise RuntimeError(f"Chat API malformed JSON at stream line {line_number}") from None
+                    choices = record.get("choices") if isinstance(record, dict) else None
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0]
+                    if choice.get("finish_reason"):
+                        finish_reason = choice["finish_reason"]
+                    delta = choice.get("delta") or {}
+                    content = delta.get("content") or ""
+                    if content:
+                        yield {"response": content, "done": False}
+        except httpx.HTTPError as error:
+            raise RuntimeError(
+                f"Chat API transport failure ({type(error).__name__}) after stream line {line_number}; check --chat-url and network"
+            ) from None
+        if not done:
+            yield {"response": "", "done": True, "done_reason": finish_reason or "stop"}

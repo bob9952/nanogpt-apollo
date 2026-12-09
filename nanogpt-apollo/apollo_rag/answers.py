@@ -137,7 +137,8 @@ def nonnegative_number(value):
 
 
 def ask(corpus, collection, query, ollama, *, top_k=3, kind="both", on_text=None,
-        chroma_host=None, chroma_port=None, ranker="legacy", subqueries=(), split_query=False):
+        chroma_host=None, chroma_port=None, ranker="legacy", subqueries=(), split_query=False,
+        chat=None):
     started = perf_counter()
     options = {"top_k": top_k, "kind": kind}
     if ranker != "legacy" or subqueries:
@@ -149,7 +150,7 @@ def ask(corpus, collection, query, ollama, *, top_k=3, kind="both", on_text=None
     if chroma_port is not None:
         options["chroma_port"] = chroma_port
     retrieval = search(corpus, collection, query, ollama, **options)
-    return answer_from_results(query, retrieval["results"], ollama,
+    return answer_from_results(query, retrieval["results"], chat or ollama,
                                retrieval_seconds=retrieval["elapsed_seconds"], started=started,
                                on_text=on_text, search_focuses=retrieval.get("search_focuses", ()),
                                routed=ranker == "routed")

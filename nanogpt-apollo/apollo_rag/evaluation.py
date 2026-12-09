@@ -139,7 +139,7 @@ def passage_record(passage):
 
 def evaluate(cases, corpus, collection, ollama, *, ranker, kind, top_k,
              context_k, answers, use_focus, gold_context, chroma_host, chroma_port, progress=None,
-             gold_notes=False, split_query=False):
+             gold_notes=False, split_query=False, chat=None):
     if not cases:
         raise ValueError("No benchmark cases selected")
     if not 1 <= context_k <= top_k <= 100:
@@ -168,8 +168,10 @@ def evaluate(cases, corpus, collection, ollama, *, ranker, kind, top_k,
             if len(matching_spans(spans, controls[case["id"]])) != len(spans):
                 raise ValueError(f"Case {case['id']} lacks its reviewed evidence in this corpus")
 
-    models = ollama.models() if answers else {}
-    if answers and ollama.chat_model not in models:
+    generator = chat or ollama
+    local_chat = chat is None
+    models = ollama.models() if (answers and local_chat) else {}
+    if answers and local_chat and ollama.chat_model not in models:
         raise ValueError("Chat model is missing or remote; choose a tag from ollama list")
     records = []
     ragchecker_rows = []
@@ -198,13 +200,13 @@ def evaluate(cases, corpus, collection, ollama, *, ranker, kind, top_k,
         context = []
         topics = result.get("search_focuses", ())
         if answers and (best or routed):
-            answer = answer_from_results(query, best, ollama,
+            answer = answer_from_results(query, best, generator,
                                          retrieval_seconds=result["elapsed_seconds"], started=started,
                                          search_focuses=topics, routed=routed)
             context = answer.pop("sources")
         elif best:
-            context = select_passages(query, best, num_predict=ollama.num_predict,
-                                      num_ctx=getattr(ollama, "num_ctx", NUM_CTX),
+            context = select_passages(query, best, num_predict=generator.num_predict,
+                                      num_ctx=getattr(generator, "num_ctx", NUM_CTX),
                                       topics=topics if routed else ())
         elif answers:
             answer = {"complete": False, "error": "No passages found", "text": ""}
@@ -236,7 +238,7 @@ def evaluate(cases, corpus, collection, ollama, *, ranker, kind, top_k,
     annotated = [r for r in records if r["expected_evidence"]]
     some_indexed = [r for r in annotated if r["indexed_evidence_spans"]]
     fully_indexed = [r for r in annotated if r["indexed_evidence_spans"] == len(r["expected_evidence"])]
-    if answers and ollama.models().get(ollama.chat_model) != models[ollama.chat_model]:
+    if answers and local_chat and ollama.models().get(ollama.chat_model) != models[ollama.chat_model]:
         raise ValueError("Chat model changed during evaluation; rerun against a stable digest")
     return {
         "collection": collection, "corpus_fingerprint": manifest["corpus_fingerprint"],
@@ -244,11 +246,11 @@ def evaluate(cases, corpus, collection, ollama, *, ranker, kind, top_k,
         "embedding_dimension": ollama.dimension, "embedding_prefix": ollama.embed_prefix,
         "ranker": ranker, "top_k": top_k, "context_k": context_k,
         "kind": kind, "use_focus": use_focus, "gold_context": gold_context, "split_query": split_query,
-        "num_predict": ollama.num_predict, "gold_notes": gold_notes,
+        "num_predict": generator.num_predict, "gold_notes": gold_notes,
         "case_set_sha256": sha256(json.dumps(cases, sort_keys=True).encode("utf-8")).hexdigest(),
         "answer_system_sha256": sha256(answer_system(routed).encode("utf-8")).hexdigest(),
-        "chat_model": ollama.chat_model if answers else None,
-        "chat_digest": models.get(ollama.chat_model),
+        "chat_model": generator.chat_model if answers else None,
+        "chat_digest": models.get(ollama.chat_model) if local_chat else "remote-openai-compatible",
         "summary": {
             "cases": len(records), "annotated_cases": len(annotated),
             "fully_indexed_annotated_cases": len(fully_indexed),
