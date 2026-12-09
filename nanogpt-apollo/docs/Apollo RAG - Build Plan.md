@@ -1,6 +1,67 @@
 # Apollo RAG — Build Plan
 
-Prepared 20 Nov 2026 for Bob. One developer, CPU-only VM, Serbian Latin answers, no live Oracle access. Status: v1, to be revised after Phase 0.
+Prepared 20 Nov 2026 for Bob. One developer, CPU-only VM, Serbian Latin answers, no live Oracle access. Status: local RAG baseline measured. Manual chunking and the Oracle export pilot are pending.
+
+## 0. Current baseline and first Oracle export
+
+The v6 server run used 35 questions, 20 of which had all reviewed sources in
+the index. Hybrid put all expected source anchors into the prompt for 2 of 20
+cases. Routed retrieval reached 3 of 20 and supplied all three ITEM-56 anchors.
+Qwen still blurred the two account forms and omitted the request for the
+document type and debit and credit lines. These counts use the existing
+line-overlap metric. [Evaluation runbook](serbian-rag-evaluation.md)
+
+The app already applies the E5 passage and query prefixes, sets Ollama to
+4,096 context with thinking disabled, routes exact form-code lookups, reserves
+evidence per topic, and supports fixed-evidence answer runs. Use these paths for
+the next comparison.
+
+### First export
+
+Export one document-entry workflow around `CDC006M004`. Include two menu entries
+that use the form with different `code1`/`code2` values if the snapshot has
+them. Include stock-account or posting-pattern entries where the source
+establishes their connection to the same workflow.
+
+| Export | Preserve | What it can answer |
+| --- | --- | --- |
+| Selected menu metadata | Menu ID, parent ID, breadcrumb, displayed title, language, menu version, target form, `code1` and `code2`. The inspected code includes `FS_APP_MENU` and a `SLC002`/`SLC011` path. Use the path relevant to the snapshot. | Where a user starts and which variant opens. |
+| Filtered `SLC001` components | Original `FRM`, `CODE1`, `CODE2`, `VER`, `LANG` and `FIELD`. Include matching default rows if used. Preserve labels, help, component attributes, bindings, button identifiers and LOV references relevant to the workflow. | What that form variant presents and how its components are connected. |
+| Implementation and dependencies | Package specification **and body**, related triggers, views and table DDL. Record owner, object type, name and file. Include selected form event handlers and preserve source text and line numbers. | What the exported implementation does when the user acts. |
+| Snapshot manifest | Snapshot ID, installation label, export date, database snapshot date and application version or revision when known, object scope and file hashes. | Which environment and point in time the export represents. |
+
+For this workflow, `DOC` and `DOCMODE` can select the SLC001 variant after the
+menu opens the form. Keep the menu arguments and the resolved document subtype
+as separate fields. Preserve version and language, and record any default
+rows used to fill missing fields. Start with `P_WX_CDC006M004PF1` and
+`P_WX_CDC006M004P1` where they exist in the snapshot. Link by the recorded
+identifiers, with an explicit unresolved link when evidence is missing.
+
+DataGrip generates object DDL and exports query-result data separately. Use
+one UTF-8 SQL file per object. Export only the selected menu and component
+rows as UTF-8 JSON, or export CSV with headers and convert it to JSON before
+using the current source importer. Keep multiline XML and other component
+text intact. Package headers describe interfaces. The body is needed for
+behavior. Keep private inputs outside Git and exclude business transactions,
+user records and connection settings. [DataGrip export documentation](https://www.jetbrains.com/help/datagrip/export-data.html)
+
+Treat the old database as a dated snapshot. Cite the snapshot on answers
+derived from it. When it differs from newer source, report the difference and
+ask which version the user runs. The export can support historical navigation
+and code questions. Live transaction and account values require separate evidence.
+
+### Next comparison
+
+1. Freeze the existing v6 reports. Fix the manual heading classifier and keep
+   numbered steps under their section. Re-index the same documents into a new
+   collection and rerun the same benchmark to isolate the parser change.
+2. Keep the historical overlap score and add fact-level checks over reviewed
+   source lines. For ITEM-56, require the stock fallback, `warehouse + item type`
+   default lookup, and debit/credit balance guidance to reach the prompt.
+3. Add the Oracle pilot export as a separate corpus variant. Compare menu and
+   variant lookups with and without that export. Verify that the two pilot
+   menu entries resolve to distinct variants, with a citation for each
+   mapping.
 
 ## 1. Goal, scope and success definition
 
@@ -50,7 +111,10 @@ Prepared 20 Nov 2026 for Bob. One developer, CPU-only VM, Serbian Latin answers,
 6. **Low temperature** for answers; record every generation parameter in the log.
 7. **Reproducibility.** Pin model versions, embedder revision, chunker version and index version; write them into every evaluation report.
 
-## 4. Architecture
+## 4. Proposed architecture
+
+The layout below is a possible refactor. Keep the current entry points and
+storage while measuring the chunker and export changes.
 
 ```
 question
@@ -121,7 +185,7 @@ language: sr-Latn
 tags: [two-symptom, installation-specific]
 ```
 
-A retrieved chunk counts as a hit if its line range overlaps a required range. That keeps gold data valid when chunking changes.
+The historical anchor score counts any line overlap. Also track full coverage of the reviewed lines that support each required fact, allowing an explicitly verified equivalent source. Keep both measurements when comparing chunker versions.
 
 ## 6. Phases
 
@@ -129,11 +193,11 @@ Effort figures are rough part-time estimates for one developer; revise after Pha
 
 ### Phase 0 — Instrument before changing anything (2–3 days)
 
-- Convert the 20 cases to the gold format above.
-- Write `retrieval_eval.py`: full-coverage@budget, per-symptom coverage, recall@k per evidence item, MRR, evidence tokens, per-language and per-tag slices. No LLM involved.
+- Keep the existing 35-case JSON benchmark and label the precise supporting lines for the fully indexed cases.
+- Extend the existing retrieval-only evaluator with fact coverage in the final prompt. Record candidate recall and evidence size when diagnosing a miss.
 - Classify every miss: not retrieved in top 50; retrieved but cut by budget; chunked badly (evidence split across chunks); not indexed as expected.
 - Measure baseline latency: retrieval p50/p95, generation tokens/s, end-to-end.
-- **Done when:** the script reproduces 2/20 exactly, deterministically, in under two minutes, and the miss classes are tabulated.
+- **Done when:** the existing v6 comparison remains reproducible with the historical overlap metric, and the new score identifies which required facts are missing.
 
 ### Phase 1 — Ingestion hygiene and prefix audit (3–4 days)
 

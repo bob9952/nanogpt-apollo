@@ -6,10 +6,11 @@ from chromadb.errors import NotFoundError
 
 from .bundle import load_bundle
 from .chroma import chroma_errors, connect
-from .ollama import ContextTooLong, DIMENSION, EMBED_MODEL, normalized_vector
+from .ollama import ContextTooLong, DIMENSION, EMBED_MODEL, EMBED_PREFIX, normalized_vector
 
 SCHEMA = 2
 ALGORITHM = "e5-prefix-exact-or-character-weighted-split-v1"
+PLAIN_ALGORITHM = "plain-exact-or-character-weighted-split-v1"
 KINDS = {"manual", "source", "both"}
 
 
@@ -18,17 +19,22 @@ def check_kind(kind):
         raise ValueError("--kind must be manual, source, or both")
 
 
-def collection_settings(manifest, digest, kind, count):
-    return {"schema_version": SCHEMA, "algorithm": ALGORITHM,
+def algorithm_name(embed_prefix=EMBED_PREFIX):
+    return ALGORITHM if embed_prefix == "e5" else PLAIN_ALGORITHM
+
+
+def collection_settings(manifest, digest, kind, count, *,
+                        embed_model=EMBED_MODEL, dimension=DIMENSION, embed_prefix=EMBED_PREFIX):
+    return {"schema_version": SCHEMA, "algorithm": algorithm_name(embed_prefix),
             "corpus_fingerprint": manifest["corpus_fingerprint"],
-            "embedding_model": EMBED_MODEL, "embedding_digest": digest,
-            "dimension": DIMENSION, "kind": kind, "chunk_count": count}
+            "embedding_model": embed_model, "embedding_digest": digest,
+            "dimension": dimension, "kind": kind, "chunk_count": count}
 
 
 def check_collection(collection, expected):
     info = collection.metadata or {}
     if any(info.get(key) != value for key, value in expected.items()):
-        raise ValueError("Chroma collection belongs to a different corpus, scope, or E5 model; index with a new --collection name")
+        raise ValueError("Chroma collection belongs to a different corpus, scope, or embedding model; index with a new --collection name")
     return info
 
 
@@ -48,7 +54,8 @@ class PassageEmbeddings:
             return [self.split_passage(texts[0])]
 
     def split_passage(self, text):
-        if not text.startswith("passage: "):
+        prefix = "passage: " if self.ollama.embed_prefix == "e5" else ""
+        if prefix and not text.startswith(prefix):
             raise ValueError("Only prepared passage inputs can use split recovery")
         # Keep every character and the original passage/citation. Only embedding
         # inputs are split; child vectors are pooled by their character lengths.
@@ -56,24 +63,25 @@ class PassageEmbeddings:
 
         def leaves(body, depth):
             if depth > 12 or len(body) < 32 or budget[0] <= 0:
-                raise RuntimeError("E5 passage still exceeds context after bounded splitting; prepare smaller passages")
+                raise RuntimeError("Passage still exceeds embedding context after bounded splitting; prepare smaller passages")
             middle = len(body) // 2
             result = []
             for part in (body[:middle], body[middle:]):
                 if budget[0] <= 0:
-                    raise RuntimeError("E5 split attempt limit reached; prepare smaller passages")
+                    raise RuntimeError("Embedding split attempt limit reached; prepare smaller passages")
                 budget[0] -= 1
                 try:
                     self.requests += 1
-                    vector = self.ollama.embed(["passage: " + part])[0]
+                    vector = self.ollama.embed([prefix + part])[0]
                 except ContextTooLong:
                     result.extend(leaves(part, depth + 1))
                 else:
                     result.append((vector, len(part)))
             return result
 
-        parts = leaves(text[len("passage: "):], 0)
-        return normalized_vector(sum(vector.astype(np.float64) * weight for vector, weight in parts))
+        parts = leaves(text[len(prefix):], 0)
+        return normalized_vector(sum(vector.astype(np.float64) * weight for vector, weight in parts),
+                                 self.ollama.dimension)
 
 
 def build_index(corpus, collection, ollama, *, batch_size=16, kind="both",
@@ -86,7 +94,9 @@ def build_index(corpus, collection, ollama, *, batch_size=16, kind="both",
     if not chunks:
         raise ValueError("Corpus has no chunks for --kind; choose another scope")
     digest = ollama.embedding_digest()
-    settings = collection_settings(manifest, digest, kind, len(chunks))
+    settings = collection_settings(manifest, digest, kind, len(chunks),
+                                   embed_model=ollama.embed_model, dimension=ollama.dimension,
+                                   embed_prefix=ollama.embed_prefix)
     with chroma_errors():
         client = connect(chroma_host, chroma_port)
         try:
@@ -106,10 +116,10 @@ def build_index(corpus, collection, ollama, *, batch_size=16, kind="both",
             pending = [chunk for chunk in batch if chunk["id"] not in known]
             reused += len(known)
             if pending:
-                vectors = embeddings.embed_batch([chunk["embedding_text"] for chunk in pending])
+                vectors = embeddings.embed_batch([ollama.passage_input(chunk["embedding_text"]) for chunk in pending])
                 # Do not publish a batch made while the model was being replaced.
                 if ollama.embedding_digest() != digest:
-                    raise ValueError("E5 digest changed during indexing; use a stable model and a new --collection name")
+                    raise ValueError("Embedding digest changed during indexing; use a stable model and a new --collection name")
                 target.upsert(
                     ids=[chunk["id"] for chunk in pending],
                     embeddings=[vector.tolist() for vector in vectors],
@@ -119,7 +129,7 @@ def build_index(corpus, collection, ollama, *, batch_size=16, kind="both",
             if progress:
                 progress(min(start + batch_size, len(chunks)), len(chunks))
         if ollama.embedding_digest() != digest:
-            raise ValueError("E5 digest changed during indexing; use a stable model and a new --collection name")
+            raise ValueError("Embedding digest changed during indexing; use a stable model and a new --collection name")
         if target.count() != len(chunks):
             raise ValueError("Chroma collection contains unexpected records; index with a new --collection name")
         target.modify(metadata={**settings, "complete": True})

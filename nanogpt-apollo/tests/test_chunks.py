@@ -105,3 +105,54 @@ def test_inline_formfeed_spans_map_to_full_original_physical_line(tokenizer):
         for span in chunk["spans"]:
             original = text.split("\n")[span["line_start"] - 1]
             assert chunk["text"][span["text_start"]:span["text_end"]] == original[span["column_start"]:span["column_end"]]
+
+
+def test_numbered_steps_and_multipage_lists_keep_parent_form_section(tokenizer):
+    pages = []
+    for p in range(1, 7):
+        header = f"   {59 + p}        ApolloG4 - Uputstvo za upotrebu" if p % 2 == 0 else "Prodaja i nabavka        " + str(59 + p)
+        footer = "© 2005 - 2010 A pollo - Business Solutions"
+        if p == 2:
+            body = (
+                "4.2      Artikli i robna stanja\n"
+                "4.2.2    LIN003D001 - Prikaz stanja artikala\n"
+                "Ovo je forma za prikaz stanja artikla.\n\n"
+                "Forma sadrži četiri bloka:\n\n"
+                "1. Na prvom bloku je prikazano stanje artikla. Imamo sledeća polja:\n"
+                "  a. Šifra i opis artikla"
+            )
+        elif p == 3:
+            body = (
+                "  b. Šifra organizacione jedinice stanja\n"
+                "  c. Konto na kome se vode zalihe\n\n"
+                "7.8.1    CDC006M200 - Unos izvoda\n"
+                "1) Forma za unos izvoda se nalazi u meniju Finansije -> Izvodi.\n"
+                "2) Sa F10 se snima unešeni zapis."
+            )
+        else:
+            body = f"Opšti opis poglavlja na strani {p}."
+        pages.append(f"{header}\n\n{body}\n\n{footer}")
+    text = "\n\f".join(pages)
+    chunks, removed = document_chunks(document(text), tokenizer, {})
+    assert sum(item["reason"] == "repeated-header-footer" for item in removed) >= 10
+
+    lin_chunk = next(c for c in chunks if "Konto na kome se vode zalihe" in c["text"])
+    assert "LIN003D001" in (lin_chunk["section"] or "")
+    assert "a. Šifra i opis artikla" in lin_chunk["text"]
+    assert "ApolloG4 - Uputstvo za upotrebu" not in lin_chunk["text"]
+
+    bank_chunk = next(c for c in chunks if "Finansije -> Izvodi" in c["text"])
+    assert "CDC006M200" in (bank_chunk["section"] or "")
+
+
+def test_legal_regulation_articles_split_without_blank_lines(tokenizer):
+    text = (
+        "Klasa 2: Kratkoročna potraživanja i plasmani\n"
+        "Član 15\nNa računima grupe 15 iskazuju se plaćeni avansi.\n"
+        "Član 16\nNa računima grupe 20 iskazuju se potraživanja od kupaca.\n"
+        "Na računu 204 iskazuju se kupci u zemlji."
+    )
+    chunks, _ = document_chunks(document(text), tokenizer, {})
+    clan16 = next(c for c in chunks if "računu 204" in c["text"])
+    assert "Član 16" in (clan16["section"] or "")
+    assert "grupe 15" not in clan16["text"]

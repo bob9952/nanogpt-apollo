@@ -8,7 +8,10 @@ from .prepare import prepare
 from .tokenizer import DEFAULT_CACHE
 from .index import build_index
 from .chroma import chroma_errors, connect
-from .ollama import CHAT_MODEL, DEFAULT_URL, NUM_PREDICT, Ollama
+from .ollama import (
+    CHAT_MODEL, DEFAULT_URL, DIMENSION, EMBED_MODEL, EMBED_PREFIX, EMBED_PREFIXES,
+    NUM_CTX, NUM_PREDICT, Ollama,
+)
 from .retrieval import search
 from .answers import ask, print_answer_details
 from .evaluation import evaluate, load_cases, sft_examples
@@ -45,9 +48,19 @@ def main(argv=None):
         command.add_argument("--ollama-url", default=os.environ.get("OLLAMA_URL", DEFAULT_URL))
         command.add_argument("--chroma-host", default=os.environ.get("CHROMA_HOST", "127.0.0.1"))
         command.add_argument("--chroma-port", type=int, default=os.environ.get("CHROMA_PORT", "8000"))
+        command.add_argument("--embed-model", default=os.environ.get("APOLLO_EMBED_MODEL", EMBED_MODEL),
+                             help="exact local Ollama embedding model tag")
+        command.add_argument("--embed-dim", type=int, default=os.environ.get("APOLLO_EMBED_DIM", str(DIMENSION)),
+                             help=f"embedding vector dimension (default {DIMENSION})")
+        command.add_argument("--embed-prefix", choices=EMBED_PREFIXES,
+                             default=os.environ.get("APOLLO_EMBED_PREFIX", EMBED_PREFIX),
+                             help="embedding prefix scheme: e5 ('passage: '/'query: ') or none (e.g. bge-m3)")
         if name in {"doctor", "ask", "evaluate"}:
             command.add_argument("--model", default=CHAT_MODEL, help="exact local Ollama chat model tag")
         if name in {"ask", "evaluate"}:
+            command.add_argument("--num-ctx", type=int,
+                                 default=os.environ.get("APOLLO_NUM_CTX", str(NUM_CTX)),
+                                 help=f"Ollama context window budget (default {NUM_CTX})")
             command.add_argument("--num-predict", type=int, default=NUM_PREDICT,
                                  help=f"maximum generated tokens (default {NUM_PREDICT})")
         if name == "doctor":
@@ -91,8 +104,14 @@ def main(argv=None):
         else:
             endpoint = args.pop("ollama_url")
             chat_model = args.pop("model", CHAT_MODEL)
+            embed_model = args.pop("embed_model", EMBED_MODEL)
+            dimension = args.pop("embed_dim", DIMENSION)
+            embed_prefix = args.pop("embed_prefix", EMBED_PREFIX)
+            num_ctx = args.pop("num_ctx", NUM_CTX)
             num_predict = args.pop("num_predict", NUM_PREDICT)
-            with Ollama(endpoint, chat_model=chat_model, num_predict=num_predict) as ollama:
+            with Ollama(endpoint, chat_model=chat_model, embed_model=embed_model,
+                        dimension=dimension, embed_prefix=embed_prefix,
+                        num_ctx=num_ctx, num_predict=num_predict) as ollama:
                 if operation == "doctor":
                     with chroma_errors():
                         heartbeat = connect(args["chroma_host"], args["chroma_port"]).heartbeat()

@@ -203,7 +203,9 @@ def evaluate(cases, corpus, collection, ollama, *, ranker, kind, top_k,
                                          search_focuses=topics, routed=routed)
             context = answer.pop("sources")
         elif best:
-            context = select_passages(query, best, num_predict=ollama.num_predict, topics=topics if routed else ())
+            context = select_passages(query, best, num_predict=ollama.num_predict,
+                                      num_ctx=getattr(ollama, "num_ctx", NUM_CTX),
+                                      topics=topics if routed else ())
         elif answers:
             answer = {"complete": False, "error": "No passages found", "text": ""}
         found = matching_spans(evidence, ranked, alternatives)
@@ -238,7 +240,9 @@ def evaluate(cases, corpus, collection, ollama, *, ranker, kind, top_k,
         raise ValueError("Chat model changed during evaluation; rerun against a stable digest")
     return {
         "collection": collection, "corpus_fingerprint": manifest["corpus_fingerprint"],
-        "embedding_digest": embedding_digest, "ranker": ranker, "top_k": top_k, "context_k": context_k,
+        "embedding_model": ollama.embed_model, "embedding_digest": embedding_digest,
+        "embedding_dimension": ollama.dimension, "embedding_prefix": ollama.embed_prefix,
+        "ranker": ranker, "top_k": top_k, "context_k": context_k,
         "kind": kind, "use_focus": use_focus, "gold_context": gold_context, "split_query": split_query,
         "num_predict": ollama.num_predict, "gold_notes": gold_notes,
         "case_set_sha256": sha256(json.dumps(cases, sort_keys=True).encode("utf-8")).hexdigest(),

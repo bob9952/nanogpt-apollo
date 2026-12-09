@@ -110,3 +110,28 @@ def test_symlink_cannot_escape_source_root(tmp_path):
     documents, excluded = collect_inputs([], root)
     assert not documents
     assert excluded[0]["reason"] == "symlink-or-junction"
+
+
+def test_erp_sql_with_config_token_or_inventory_names_and_plpgsql_calls_is_retained(tmp_path):
+    put(tmp_path, "wx_lib3/find_configuration.sql", "create function wx_lib3.find_configuration() returns void as $$ begin perform 1; end; $$;")
+    put(tmp_path, "wx_lib3/clear_grid_config.sql", "create function wx_lib3.clear_grid_config() returns void as $$ begin perform 1; end; $$;")
+    put(tmp_path, "wx_lib4/wx_refresh_token.sql",
+        "create function wx_lib4.wx_refresh_token() returns text as $$\n"
+        "declare auth_token text;\n"
+        "begin\n"
+        "  auth_token := json_apollo.get_param_tx('token');\n"
+        "  return auth_token;\n"
+        "end; $$;")
+    put(tmp_path, "lin/stock_inventory_report.sql", "select item, qty from lin003;")
+    put(tmp_path, "db_secrets.sql", "select 1;")
+    documents, excluded = collect_inputs([], tmp_path)
+    kept = {doc.path for doc in documents}
+    assert kept == {
+        "wx_lib3/find_configuration.sql",
+        "wx_lib3/clear_grid_config.sql",
+        "wx_lib4/wx_refresh_token.sql",
+        "lin/stock_inventory_report.sql",
+    }
+    assert {item["path"]: item["reason"] for item in excluded} == {
+        "db_secrets.sql": "configuration-or-credentials"
+    }

@@ -16,6 +16,7 @@ routing compares hybrid and routed evidence selection on the same target corpus.
 routing-answers compares Qwen answers across seven selected support questions.
 run executes one custom evaluation, for example run v6 qwen-2b --answers --model TAG.
 Use APOLLO_EVAL_BASELINE=v5 and APOLLO_EVAL_TARGET=v6 to select the matrix corpora.
+Use APOLLO_EVAL_COLLECTION_SUFFIX (for example -bge-m3) to target an alternate indexed collection.
 Use APOLLO_EVAL_CASES to set the case file and APOLLO_EVAL_OUTPUT to set the output parent.
 Set APOLLO_EVAL_BUILD=1 to rebuild the assistant once before a run.
 EOF
@@ -97,7 +98,7 @@ run_eval() {
   if APOLLO_CORPUS_DIR="$PWD/data/private/corpus-$version" docker compose run --rm -T \
     -v "$case_file:/cases.json:ro" \
     assistant evaluate --cases /cases.json --corpus /corpus \
-    --collection "apollo-manuals-$version" --kind manual "$@" > "$report.partial"; then
+    --collection "apollo-manuals-$version${APOLLO_EVAL_COLLECTION_SUFFIX:-}" --kind manual "$@" > "$report.partial"; then
     mv -- "$report.partial" "$report"
   else
     echo "Evaluation failed. See $report.partial and the console output." >&2

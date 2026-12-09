@@ -21,6 +21,12 @@ SKIP_DIRS = frozenset({
     "evidence", "evidence_dumps", "screenshots", "models", "tokenizers", "indexes",
 })
 VERSIONED_WEBIX_DIR = re.compile(r"webix[-_]\d+(?:[._-]\d+)*(?:[-_](?:pro|debug))?", re.I)
+CODE_EXTENSIONS = frozenset({
+    ".sql", ".pks", ".pkb", ".pls", ".prc", ".fnc", ".trg", ".py", ".js", ".ts",
+})
+STRICT_CREDENTIAL_NAME = re.compile(
+    r"(^|[._-])(credentials?|secrets?|dbconfig|passwords?)([._-]|$)", re.I,
+)
 CONFIG_NAME = re.compile(
     r"(^|[._-])(config(?:uration)?|settings|credentials?|secrets?|connections?|"
     r"dbconfig|database|passwords?|tokens?)([._-]|$)", re.I,
@@ -30,7 +36,7 @@ GENERATED_NAME = re.compile(
 )
 SECRET_ASSIGNMENT = re.compile(
     r"[\"']?(?:password|passwd|pwd|secret|client_secret|api[_-]?key|access[_-]?token|"
-    r"auth[_-]?token|authorization|connection[_-]?string)[\"']?\s*[:=]\s*"
+    r"auth[_-]?token|authorization|connection[_-]?string)[\"']?\s*(?::=|:|=)\s*"
     r"(?P<value>[^\r\n,;}]+)", re.I,
 )
 XML_SECRET = re.compile(
@@ -90,14 +96,21 @@ def secret_bearing(text: str) -> bool:
     values = [match.group("value") for match in SECRET_ASSIGNMENT.finditer(text)]
     for value in values:
         value = value.strip()
-        # Empty literals, environment lookups, bind parameters and explicit
-        # placeholders do not contain an actual credential.
+        quoted = len(value) >= 2 and value[0] in {"'", '"'}
+        # Empty literals, environment lookups, bind parameters, explicit
+        # placeholders, and unquoted code expressions/types do not contain a credential.
         cleaned = value.strip("\"' \t")
         if not cleaned:
             continue
         if re.match(r"^(?:<[^>]+>|\$\{|\$[A-Z_]|:[A-Za-z_]|\?|None\b|null\b|"
                     r"os\.(?:environ|getenv)|process\.env|(?:getenv|env)\s*\(|"
                     r"(?:your[_ -]|example|placeholder|changeme|redacted|TODO))", cleaned, re.I):
+            continue
+        if not quoted and re.match(
+            r"^(?:true\b|false\b|varchar2?\b|text\b|char(?:acter)?\b|numeric\b|int(?:eger)?\b|jsonb?\b|"
+            r"[A-Za-z_][\w.$]*\s*\(|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?:\s|$))",
+            cleaned, re.I,
+        ):
             continue
         # Treat quoted literals and unquoted credential-like assignments as unsafe.
         return True
@@ -110,15 +123,17 @@ def exclusion(path, reason, **extra):
 
 def source_reason(path: Path):
     name = path.name.lower()
-    if name.startswith(".env") or CONFIG_NAME.search(name):
+    suffix = path.suffix.lower()
+    is_code = suffix in CODE_EXTENSIONS
+    if name.startswith(".env") or STRICT_CREDENTIAL_NAME.search(name) or (not is_code and CONFIG_NAME.search(name)):
         return "configuration-or-credentials"
     if name in {"package-lock.json", "package.json", "yarn.lock", "uv.lock", "pnpm-lock.yaml"}:
         return "dependency-metadata"
     if ".min." in name or name.endswith(".map") or name.startswith("webix"):
         return "vendor-or-minified"
-    if path.suffix.lower() not in EXTENSIONS:
+    if suffix not in EXTENSIONS:
         return "unsupported-extension"
-    if GENERATED_NAME.search(name):
+    if not is_code and GENERATED_NAME.search(name):
         return "generated-evidence-or-inventory"
     # Forms SQL under analysis/** is valuable implementation evidence. Only
     # generated JSON inventories in these directories are rejected by location.
@@ -225,27 +240,47 @@ def original_lines(document: SourceDocument):
     return result
 
 
+def _edge_signature(text: str) -> str:
+    """Normalize running header/footer page numbers without collapsing section IDs."""
+    compact = " ".join(text.strip().split())
+    if not compact or re.match(r"^(?:#{1,6}\s|\d+(?:\.\d+)+\b|(?:Član|Clan|Klasa|Poglavlje)\s+\d+)", compact, re.I):
+        return ""
+    normalized = re.sub(r"\b(?:page|strana|str\.?)\s*\d+(?:\s*(?:of|/)\s*\d+)?\b", "#PAGE#", compact, flags=re.I)
+    normalized = re.sub(r"^\d{1,4}\s+(?=[A-Za-zČĆŽŠĐčćžšđ©])", "#NUM# ", normalized)
+    normalized = re.sub(r"(?<=[A-Za-zČĆŽŠĐčćžšđ.\-–—)])\s+\d{1,4}$", " #NUM#", normalized)
+    return normalized
+
+
 def clean_manual(lines):
     pages = {}
     for line in lines:
         if line.text.strip():
             pages.setdefault(line.page, []).append(line)
     candidates = Counter()
+    signatures = Counter()
     for page_lines in pages.values():
-        candidates.update({line.text.strip() for line in page_lines[:2] + page_lines[-2:]})
+        edges = page_lines[:2] + page_lines[-2:]
+        candidates.update({line.text.strip() for line in edges})
+        signatures.update({sig for line in edges if (sig := _edge_signature(line.text)) and not sig.isdecimal()})
+    min_exact = max(3, len(pages) // 4) if len(pages) >= 6 else max(3, (len(pages) * 3 + 4) // 5)
     repeated = {
         value for value, count in candidates.items()
-        if len(pages) >= 3 and count >= max(3, (len(pages) * 3 + 4) // 5)
-        and not value.isdecimal()
+        if len(pages) >= 3 and count >= min_exact and not value.isdecimal()
     }
+    repeated_sigs = {
+        sig for sig, count in signatures.items()
+        if len(pages) >= 3 and not sig.isdecimal()
+        and count >= (3 if ("#NUM#" in sig or "#PAGE#" in sig) else min_exact)
+    }
+    toc_cutoff = max(5, len(pages) // 10)
     cleaned, removed = [], []
     for line in lines:
         text = line.text.strip()
         page_lines = pages.get(line.page, [])
         at_edge = line in page_lines[:2] + page_lines[-2:]
         reason = None
-        page_number = re.fullmatch(r"(?:(page)\s+)?(\d+)(?:\s+(of|/)\s+\d+)?", text, re.I)
-        if text in repeated and at_edge:
+        page_number = re.fullmatch(r"(?:(page|strana)\s*)?(\d+)(?:\s+(of|/)\s+\d+)?", text, re.I)
+        if at_edge and (text in repeated or _edge_signature(text) in repeated_sigs):
             reason = "repeated-header-footer"
         elif page_number and at_edge and (
             page_number.group(1) or page_number.group(3)
@@ -253,14 +288,16 @@ def clean_manual(lines):
                 and int(page_number.group(2)) == line.page)
         ):
             reason = "standalone-page-number"
-        elif re.search(r"\.{3,}\s*\d+\s*$", text):
+        elif re.search(r"\.{4,}\s*\d+\s*$", text) or (
+            (line.page or 1) <= toc_cutoff and re.search(r"\.{3,}\s*\d+\s*$", text)
+        ):
             reason = "table-of-contents-entry"
-        elif text.casefold() in {"table of contents", "contents"}:
+        elif text.casefold() in {"table of contents", "contents", "sadržaj", "sadrzaj"}:
             reason = "table-of-contents-heading"
         if reason:
             removed.append({"line_start": line.number, "line_end": line.number,
                             "page": line.page, "reason": reason})
-            # Removed lines still separate paragraphs.
+            # Removed lines still separate paragraphs unless paragraphs() bridges a list.
             cleaned.append(Line("", line.number, line.page, line.column_start))
         else:
             cleaned.append(line)

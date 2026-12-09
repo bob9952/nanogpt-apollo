@@ -78,9 +78,9 @@ def focused_excerpt(source, terms, budget, terms_for=lexical_terms):
     }
 
 
-def select_passages(query, results, *, num_predict=NUM_PREDICT, topics=()):
+def select_passages(query, results, *, num_predict=NUM_PREDICT, num_ctx=NUM_CTX, topics=()):
     system = answer_system(bool(topics))
-    budget = NUM_CTX - TEMPLATE_HEADROOM - num_predict - len(system.encode("utf-8"))
+    budget = num_ctx - TEMPLATE_HEADROOM - num_predict - len(system.encode("utf-8"))
 
     def prompt_size(sources):
         return len(answer_prompt(query, sources, topics=topics).encode("utf-8"))
@@ -164,7 +164,8 @@ def answer_from_results(query, results, ollama, *, retrieval_seconds=0, started=
     reviewed = None if routed else reviewed_answer(results)
     topics = search_focuses if routed else ()
     sources = reviewed[1] if reviewed else (
-        select_passages(query, results, num_predict=ollama.num_predict, topics=topics) if results else []
+        select_passages(query, results, num_predict=ollama.num_predict,
+                        num_ctx=getattr(ollama, "num_ctx", NUM_CTX), topics=topics) if results else []
     )
     status = {"text": "", "sources": sources, "warnings": [], "complete": False,
               "method": "reviewed_support" if reviewed else "ollama",

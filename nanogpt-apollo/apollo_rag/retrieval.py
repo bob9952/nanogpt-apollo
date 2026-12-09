@@ -20,7 +20,7 @@ def manual_heading_only(chunk):
             and " ".join(chunk["text"].split()) == " ".join(section.split()))
 
 
-# These aliases connect frequent inventory terms in the Serbian and English manuals.
+# These aliases connect frequent inventory and accounting terms in the Serbian and English manuals.
 WORD_ALIASES = {
     word: term
     for term, variants in (
@@ -29,6 +29,15 @@ WORD_ALIASES = {
         ("warehouse", "warehouses magacin magacina magacinu magacinom magacini magacine magacinima skladiste skladista skladistu"),
         ("item", "items artikal artikla artiklu artiklom artikli artikle artikala artiklima"),
         ("default", "defaults podrazumevan podrazumevana podrazumevane podrazumevani podrazumevano"),
+        ("invoice", "invoices faktura fakture fakturi fakturu fakturom fakturama"),
+        ("customer", "customers kupac kupca kupcu kupcem kupci kupaca kupcima"),
+        ("supplier", "suppliers vendor vendors dobavljac dobavljaca dobavljacu dobavljacem dobavljaci dobavljacima"),
+        ("payment", "payments uplata uplate uplati uplatu uplatom uplatama platio platim placanje"),
+        ("statement", "statements izvod izvoda izvodu izvodom izvodi izvodima"),
+        ("transfer", "transfers prenos prenosa prenosu prebacim prebacivanje medjumagacinski"),
+        ("census", "popis popisa popisu popisom popisna popisne"),
+        ("revenue", "income prihod prihoda prihodu prihodi prihodima"),
+        ("receivable", "receivables potrazivanje potrazivanja potrazivanju potrazivanjima"),
     )
     for word in variants.split()
 }
@@ -96,20 +105,48 @@ def support_focus(query):
     return ()
 
 
+def stem_tokens(words):
+    return [f"#{word[:5]}" for word in words if len(word) >= 6 and word.isalpha()]
+
+
 def lexical_terms(text):
-    terms = [WORD_ALIASES.get(word, word) for word in normalized_words(text)
-             if word not in IGNORED_WORDS]
+    raw_words = [word for word in normalized_words(text) if word not in IGNORED_WORDS]
+    terms = [WORD_ALIASES.get(word, word) for word in raw_words]
     # Serbian "konto zaliha" and English "stock account" reverse word order.
     pairs = [" ".join(sorted((left, right))) for left, right in zip(terms, terms[1:])]
-    return terms + pairs
+    stems = stem_tokens(word for word in raw_words if word not in WORD_ALIASES)
+    return terms + pairs + stems
+
+
+def canonical_form_code(code: str) -> str | None:
+    stripped = re.sub(r"^(?:p_)?wx_", "", code.lower())
+    stripped = re.sub(r"(?:pf\d+|p\d+(?:pc)?)(?:_\w+)?$", "", stripped)
+    return stripped if FORM_CODE.fullmatch(stripped) and stripped != code.lower() else None
+
+
+def relaxed_form_codes(codes):
+    relaxed = set()
+    for code in codes:
+        if base := canonical_form_code(code):
+            relaxed.add(base)
+        target = base or code
+        if FORM_CODE.fullmatch(target) and len(target) >= 6:
+            relaxed.add(target[:6])
+    return relaxed - set(codes)
 
 
 def exact_matches(chunks, query):
     keys = {word for word in search_words(query) if "_" in word or FORM_CODE.fullmatch(word)}
     if not keys:
         return {}
-    return {identifier: len(keys & search_words(f"{chunk['path']} {chunk['section'] or ''} {chunk['text']}"))
-            for identifier, chunk in chunks.items()}
+    relaxed = {base for key in keys if (base := canonical_form_code(key))} - keys
+    scored = {}
+    for identifier, chunk in chunks.items():
+        words = search_words(f"{chunk['path']} {chunk['section'] or ''} {chunk['text']}")
+        score = 2 * len(keys & words) + len(relaxed & words)
+        if score:
+            scored[identifier] = score
+    return scored
 
 
 # Include only document scopes known from the corpus inventory. An unknown
@@ -117,10 +154,14 @@ def exact_matches(chunks, query):
 MANUAL_SCOPES = {
     "apollo g4 erp users guide v2.txt": "opšte uputstvo za G4",
     "specification of app english.txt": "opšta specifikacija",
+    "cela dokumentacija.txt": "objedinjeno uputstvo za G4",
     "lovcen auto v1.0.pdf.txt": "uputstvo za konkretnu instalaciju",
     "apollog4 uputstvo - lovcen auto offline jul 2010.txt": "uputstvo za konkretnu instalaciju",
     "uputstvopostacg.txt": "uputstvo za konkretnu instalaciju",
+    "teko mining - magacini v1.0.txt": "uputstvo za konkretnu instalaciju",
+    "teko mining v1.2..txt": "uputstvo za konkretnu instalaciju",
     "g5 igorl.txt": "uputstvo za konkretnu instalaciju",
+    "pravilnik o kontnom okviru.txt": "propis o kontnom okviru",
     "privredni-savetnik-2015-02-ocr.txt": "stručni članak iz 2015.",
     "privredni-savetnik-2022-05-e-fakturisanje.txt": "stručni članak iz 2022.",
 }
@@ -161,10 +202,12 @@ def passage_scope(passage):
 
 
 def route_terms(text):
-    words = [ROUTING_ALIASES.get(word, WORD_ALIASES.get(word, word))
-             for word in normalized_words(text) if word not in ROUTING_STOPWORDS]
+    raw_words = [word for word in normalized_words(text) if word not in ROUTING_STOPWORDS]
+    words = [ROUTING_ALIASES.get(word, WORD_ALIASES.get(word, word)) for word in raw_words]
     pairs = [" ".join(sorted((left, right))) for left, right in zip(words, words[1:])]
-    return words + pairs
+    stems = stem_tokens(word for word in raw_words
+                        if word not in ROUTING_ALIASES and word not in WORD_ALIASES)
+    return words + pairs + stems
 
 
 def query_topics(query):
@@ -198,7 +241,8 @@ def query_topics(query):
     specific = {}
     for topic in topics:
         terms = frozenset(term for term in route_terms(topic)
-                          if " " not in term and term not in {"system", "document", "post"})
+                          if " " not in term and not term.startswith("#")
+                          and term not in {"system", "document", "post"})
         if terms:
             specific.setdefault(terms, topic)
     if len(specific) < 3 and any({"stock", "account", "item"} <= terms for terms in specific):
@@ -221,7 +265,7 @@ def containing_forms(chunks):
     for identifier, chunk in chunks.items():
         if chunk["path"] != active_path:
             active_path, active_depth, active_codes = chunk["path"], 0, set()
-        section = chunk.get("section") or ""
+        section = (chunk.get("section") or "").split(" — ")[-1]
         heading = re.match(r"^(\d+(?:\.\d+)+)\.?\s+(.+)$", section)
         if heading and "..." not in heading[2]:
             depth = heading[1].count(".") + 1
@@ -254,7 +298,7 @@ def matching_facts(terms, body):
 
 
 def routed_candidates(chunks, forms, topic, dense, lexical, limit):
-    """Rank the supplied topic, using exact codes as a constraint when present."""
+    """Rank the supplied topic, using exact codes first with bounded filter relaxation."""
     codes = form_codes(topic)
     terms = topic_terms(topic)
     dense_ids = sorted(dense, key=lambda identifier: (-dense[identifier], identifier))[:limit]
@@ -262,15 +306,21 @@ def routed_candidates(chunks, forms, topic, dense, lexical, limit):
     scores = reciprocal_rank_fusion(dense_ids, lexical_ids)
     exact = {}
     if codes:
-        for identifier, chunk in chunks.items():
-            header = form_codes(f"{chunk['path']} {chunk.get('section') or ''}")
-            body = form_codes(chunk["text"])
-            section_matches = codes & (header | forms[identifier])
-            matches = section_matches | (codes & body)
-            if matches:
-                exact[identifier] = (len(matches), len(section_matches))
-                scores.setdefault(identifier, 0.0)
-        scores = {identifier: scores[identifier] for identifier in exact}
+        for candidate_codes in (codes, relaxed_form_codes(codes)):
+            if not candidate_codes:
+                continue
+            for identifier, chunk in chunks.items():
+                header_words = search_words(f"{chunk['path']} {chunk.get('section') or ''}")
+                body_words = search_words(chunk["text"])
+                section_matches = candidate_codes & (header_words | forms.get(identifier, set()))
+                matches = section_matches | (candidate_codes & body_words)
+                if matches:
+                    exact[identifier] = (len(matches), len(section_matches))
+                    scores.setdefault(identifier, 0.0)
+            if exact:
+                break
+        if exact:
+            scores = {identifier: scores[identifier] for identifier in exact}
 
     def order(identifier):
         chunk = chunks[identifier]
@@ -279,7 +329,7 @@ def routed_candidates(chunks, forms, topic, dense, lexical, limit):
         return (*(-count for count in exact.get(identifier, (0, 0))), -matching_facts(terms, body),
                 -(scores[identifier] + (0.003 if terms & section else 0)), identifier)
 
-    return sorted(scores, key=order), scores
+    return sorted(scores, key=order), scores, set(exact)
 
 
 def routed_results(chunks, queries, vector_lists, *, top_k):
@@ -292,15 +342,15 @@ def routed_results(chunks, queries, vector_lists, *, top_k):
     for topic, vectors in zip(queries, vector_lists, strict=True):
         terms = topic_terms(topic)
         lexical = bm25(documents, terms)
-        ranked, topic_scores = routed_candidates(eligible, forms, topic, vectors, lexical, shortlist)
+        ranked, topic_scores, code_matched = routed_candidates(eligible, forms, topic, vectors, lexical, shortlist)
         lists.append(ranked)
         for identifier, score in topic_scores.items():
             scores[identifier] = max(scores.get(identifier, 0.0), score)
         meaningful = {term for term in route_terms(topic) if " " not in term
+                      and not term.startswith("#")
                       and term not in {"system", "document", "post"}}
         required = min(2, len(meaningful))
-        codes = form_codes(topic)
-        best = next((identifier for identifier in ranked if codes
+        best = next((identifier for identifier in ranked if identifier in code_matched
                      or matching_facts(terms, set(documents[identifier])) >= 2
                      or (required and len(meaningful.intersection(documents[identifier])) >= required)), None)
         if best is not None:
@@ -330,11 +380,11 @@ def routed_results(chunks, queries, vector_lists, *, top_k):
 
 def dense_candidates(target, query, ollama, digest, chunks, kind, limit):
     try:
-        vector = ollama.embed(["query: " + query])[0]
+        vector = ollama.embed([ollama.query_input(query)])[0]
     except ContextTooLong:
-        raise ValueError("Query exceeds the E5 context limit; shorten the query; truncation is disabled") from None
+        raise ValueError("Query exceeds the embedding context limit; shorten the query; truncation is disabled") from None
     if ollama.embedding_digest() != digest:
-        raise ValueError("E5 digest changed during search; retry with a stable model")
+        raise ValueError("Embedding digest changed during search; retry with a stable model")
     candidate_count = min(max(100, limit * 20), len(chunks))
     while True:
         ranking = target.query(query_embeddings=[vector.tolist()],
@@ -386,7 +436,10 @@ def search(corpus, collection, query, ollama, *, top_k=3, kind="both",
         if scope not in {"manual", "source", "both"}:
             raise ValueError("Chroma collection scope is incompatible; index with a new --collection name")
         expected = {chunk["id"]: chunk for chunk in chunks if scope == "both" or chunk["kind"] == scope}
-        check_collection(target, collection_settings(manifest, digest, scope, len(expected)))
+        check_collection(target, collection_settings(
+            manifest, digest, scope, len(expected),
+            embed_model=ollama.embed_model, dimension=ollama.dimension, embed_prefix=ollama.embed_prefix,
+        ))
         if info.get("complete") is not True or target.count() != len(expected):
             raise ValueError("Chroma collection is incomplete; rerun index with the same corpus, kind, and --collection to resume")
         if scope != "both" and kind != scope:
@@ -397,7 +450,6 @@ def search(corpus, collection, query, ollama, *, top_k=3, kind="both",
         priorities = {}
         if selected:
             vector_lists = [
-                {} if ranker == "routed" and form_codes(phrase) else
                 dense_candidates(target, phrase, ollama, digest, selected, kind,
                                  max(top_k, 20) if ranker == "routed" else top_k)
                 for phrase in queries
@@ -407,7 +459,9 @@ def search(corpus, collection, query, ollama, *, top_k=3, kind="both",
                 return {"query": query, "kind": kind, "ranker": ranker, "results": results,
                         "search_focuses": list(queries), "uncovered_topics": uncovered,
                         "elapsed_seconds": perf_counter() - started,
-                        "corpus_fingerprint": manifest["corpus_fingerprint"], "embedding_digest": digest}
+                        "corpus_fingerprint": manifest["corpus_fingerprint"],
+                        "embedding_model": ollama.embed_model, "embedding_digest": digest,
+                        "embedding_dimension": ollama.dimension, "embedding_prefix": ollama.embed_prefix}
             vector_scores = vector_lists[0] if vector_lists else {}
             exact = {}
             if ranker == "legacy":
@@ -459,4 +513,6 @@ def search(corpus, collection, query, ollama, *, top_k=3, kind="both",
         return {"query": query, "kind": kind, "ranker": ranker, "results": results,
                 "search_focuses": [label for label, _ in focuses],
                 "elapsed_seconds": perf_counter() - started,
-                "corpus_fingerprint": manifest["corpus_fingerprint"], "embedding_digest": digest}
+                "corpus_fingerprint": manifest["corpus_fingerprint"],
+                "embedding_model": ollama.embed_model, "embedding_digest": digest,
+                "embedding_dimension": ollama.dimension, "embedding_prefix": ollama.embed_prefix}

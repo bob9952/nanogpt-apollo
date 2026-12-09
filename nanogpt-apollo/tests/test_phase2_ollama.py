@@ -93,3 +93,36 @@ def test_nonobject_json_is_rejected(payload):
     with Ollama(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload))) as client:
         with pytest.raises(RuntimeError, match="invalid JSON"):
             client.models()
+
+
+def test_custom_embed_model_dimension_and_plain_prefix():
+    from apollo_rag.index import ALGORITHM, PLAIN_ALGORITHM, PassageEmbeddings, collection_settings
+
+    seen = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        if any(len(item) > 40 for item in body["input"]):
+            return httpx.Response(400, json={"error": "input length exceeds context length"})
+        return httpx.Response(200, json={
+            "embeddings": [[1.0 if i == 0 else 0.0 for i in range(1024)] for _ in body["input"]]
+        })
+
+    with Ollama(embed_model="bge-m3:latest", dimension=1024, embed_prefix="none",
+                transport=httpx.MockTransport(respond)) as client:
+        assert client.passage_input("passage: Section\n\nBody") == "Section\n\nBody"
+        assert client.query_input("konto zaliha") == "konto zaliha"
+        long_passage = client.passage_input("passage: " + "a" * 36 + "b" * 36)
+        pooled = PassageEmbeddings(client).embed_batch([long_passage])
+        assert pooled[0].shape == (1024,)
+        assert seen[0]["model"] == "bge-m3:latest"
+        assert not any(text.startswith("passage: ") for call in seen for text in call["input"])
+
+    manifest = {"corpus_fingerprint": "fp-1"}
+    assert collection_settings(manifest, "d1", "manual", 10)["algorithm"] == ALGORITHM
+    bge = collection_settings(manifest, "d2", "manual", 10,
+                              embed_model="bge-m3:latest", dimension=1024, embed_prefix="none")
+    assert bge["algorithm"] == PLAIN_ALGORITHM
+    assert bge["embedding_model"] == "bge-m3:latest"
+    assert bge["dimension"] == 1024

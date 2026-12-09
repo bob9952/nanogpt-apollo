@@ -17,6 +17,9 @@ services:
       OLLAMA_URL: ${OLLAMA_URL:-http://127.0.0.1:11434}
       CHROMA_HOST: ${CHROMA_HOST:-127.0.0.1}
       CHROMA_PORT: ${CHROMA_PORT:-8000}
+      APOLLO_EMBED_MODEL: ${APOLLO_EMBED_MODEL:-qllama/multilingual-e5-small:q8_0}
+      APOLLO_EMBED_DIM: ${APOLLO_EMBED_DIM:-384}
+      APOLLO_EMBED_PREFIX: ${APOLLO_EMBED_PREFIX:-e5}
       NO_PROXY: "*"
       no_proxy: "*"
     volumes:

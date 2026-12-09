@@ -29,6 +29,7 @@ chroma_db/
 *.safetensors
 *.onnx
 docs/apollo-expanded-v6/
+docs/slc001-data/
 docs/*.doc
 docs/*.docx
 docs/*.pdf

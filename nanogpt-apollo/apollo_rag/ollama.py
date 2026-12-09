@@ -10,6 +10,8 @@ DEFAULT_URL = "http://localhost:11434"
 CHAT_MODEL = "qwen3.5:4b-q4_K_M"
 EMBED_MODEL = "qllama/multilingual-e5-small:q8_0"
 DIMENSION = 384
+EMBED_PREFIX = "e5"
+EMBED_PREFIXES = ("e5", "none")
 NUM_CTX = 4096
 NUM_PREDICT = 256
 
@@ -18,21 +20,23 @@ class ContextTooLong(RuntimeError):
     pass
 
 
-def normalized_vector(value):
+def normalized_vector(value, dimension=DIMENSION):
     try:
         vector = np.asarray(value, dtype=np.float32)
-        if vector.shape != (DIMENSION,) or not np.isfinite(vector).all():
+        if vector.shape != (dimension,) or not np.isfinite(vector).all():
             raise ValueError
         norm = float(np.linalg.norm(vector))
         if not np.isfinite(norm) or norm <= 0:
             raise ValueError
     except (ValueError, TypeError, OverflowError):
-        raise RuntimeError("Invalid E5 embedding; expected 384 finite, nonzero dimensions") from None
+        raise RuntimeError(f"Invalid embedding; expected {dimension} finite, nonzero dimensions") from None
     return vector / norm
 
 
 class Ollama:
-    def __init__(self, endpoint=DEFAULT_URL, *, chat_model=CHAT_MODEL, num_predict=NUM_PREDICT, transport=None):
+    def __init__(self, endpoint=DEFAULT_URL, *, chat_model=CHAT_MODEL, embed_model=EMBED_MODEL,
+                 dimension=DIMENSION, embed_prefix=EMBED_PREFIX, num_ctx=NUM_CTX,
+                 num_predict=NUM_PREDICT, transport=None):
         try:
             url = urlsplit(endpoint)
             valid = (url.scheme in {"http", "https"} and url.hostname and url.port != 0
@@ -42,10 +46,22 @@ class Ollama:
             valid = False
         if not valid:
             raise ValueError("Use an http(s) Ollama root URL without credentials, query, or path")
-        if type(num_predict) is not int or not 1 <= num_predict < NUM_CTX:
-            raise ValueError(f"--num-predict must be between 1 and {NUM_CTX - 1} tokens")
+        if not isinstance(embed_model, str) or not embed_model.strip():
+            raise ValueError("--embed-model must be a nonempty local Ollama model tag")
+        if type(dimension) is not int or not 1 <= dimension <= 16384:
+            raise ValueError("--embed-dim must be between 1 and 16384")
+        if embed_prefix not in EMBED_PREFIXES:
+            raise ValueError("--embed-prefix must be e5 or none")
+        if type(num_ctx) is not int or not 512 <= num_ctx <= 131072:
+            raise ValueError("--num-ctx must be between 512 and 131072 tokens")
+        if type(num_predict) is not int or not 1 <= num_predict < num_ctx:
+            raise ValueError(f"--num-predict must be between 1 and {num_ctx - 1} tokens")
         # Explicit endpoint only: never send proprietary text through an env proxy.
         self.chat_model = chat_model
+        self.embed_model = embed_model
+        self.dimension = dimension
+        self.embed_prefix = embed_prefix
+        self.num_ctx = num_ctx
         self.num_predict = num_predict
         self.client = httpx.Client(base_url=endpoint.rstrip("/"), timeout=httpx.Timeout(120, connect=3),
                                    trust_env=False, transport=transport)
@@ -94,17 +110,25 @@ class Ollama:
         return result
 
     def embedding_digest(self):
-        digest = self.models().get(EMBED_MODEL)
+        digest = self.models().get(self.embed_model)
         if not digest:
-            raise RuntimeError(f"Required embedding model is missing; install {EMBED_MODEL} explicitly")
+            raise RuntimeError(f"Required embedding model is missing; install {self.embed_model} explicitly")
         return digest
+
+    def passage_input(self, text):
+        if not isinstance(text, str) or not text.startswith("passage: "):
+            raise ValueError("Prepared passage input must start with 'passage: '")
+        return text if self.embed_prefix == "e5" else text[len("passage: "):]
+
+    def query_input(self, query):
+        return f"query: {query}" if self.embed_prefix == "e5" else query
 
     def doctor(self):
         version = self.request("GET", "/api/version").get("version")
         if not isinstance(version, str) or not version:
             raise RuntimeError("Ollama version response is invalid; check the server version")
         models = self.models()
-        required = (self.chat_model, EMBED_MODEL)
+        required = tuple(dict.fromkeys((self.chat_model, self.embed_model)))
         missing = [name for name in required if name not in models]
         if missing:
             raise RuntimeError("Required Ollama model missing; install explicitly: " + ", ".join(missing))
@@ -112,18 +136,18 @@ class Ollama:
 
     def embed(self, texts):
         result = self.request("POST", "/api/embed", {
-            "model": EMBED_MODEL, "input": texts, "truncate": False,
+            "model": self.embed_model, "input": texts, "truncate": False,
         }).get("embeddings")
         if not isinstance(result, list) or len(result) != len(texts):
             raise RuntimeError("Ollama returned the wrong embedding count; check the server version")
-        return [normalized_vector(value) for value in result]
+        return [normalized_vector(value, self.dimension) for value in result]
 
     def generate(self, prompt, system):
         """Yield validated NDJSON records; never expose server bodies in errors."""
         payload = {
             "model": self.chat_model, "prompt": prompt, "system": system,
             "think": False, "stream": True, "keep_alive": "30m",
-            "options": {"temperature": 0, "num_ctx": NUM_CTX,
+            "options": {"temperature": 0, "num_ctx": self.num_ctx,
                         "num_thread": 8, "num_predict": self.num_predict},
         }
         done = False
