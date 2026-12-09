@@ -1,6 +1,7 @@
 """Small Ollama client: explicit models and requests, never downloads."""
 
 import json
+import time
 from urllib.parse import urlsplit
 
 import httpx
@@ -232,38 +233,45 @@ class OpenAIChat:
             "max_tokens": self.num_predict,
             "stream": True,
         }
+        if "generativelanguage.googleapis.com" in self.completions_url:
+            payload["reasoning_effort"] = "low"
         done = False
         finish_reason = None
         line_number = 0
         try:
-            with self.client.stream("POST", self.completions_url, json=payload) as response:
-                if response.is_error:
-                    raise RuntimeError(
-                        f"Chat API HTTP {response.status_code}; check --chat-url, --model, and APOLLO_CHAT_API_KEY / GEMINI_API_KEY"
-                    )
-                for line_number, line in enumerate(response.iter_lines(), 1):
-                    text_line = line.strip()
-                    if not text_line or not text_line.startswith("data:"):
+            for attempt in range(1, 4):
+                with self.client.stream("POST", self.completions_url, json=payload) as response:
+                    if response.status_code in (429, 503) and attempt < 3:
+                        time.sleep(1.5 * attempt)
                         continue
-                    data = text_line[len("data:"):].strip()
-                    if data == "[DONE]":
-                        done = True
-                        yield {"response": "", "done": True, "done_reason": finish_reason or "stop"}
-                        break
-                    try:
-                        record = json.loads(data)
-                    except (ValueError, TypeError):
-                        raise RuntimeError(f"Chat API malformed JSON at stream line {line_number}") from None
-                    choices = record.get("choices") if isinstance(record, dict) else None
-                    if not isinstance(choices, list) or not choices:
-                        continue
-                    choice = choices[0]
-                    if choice.get("finish_reason"):
-                        finish_reason = choice["finish_reason"]
-                    delta = choice.get("delta") or {}
-                    content = delta.get("content") or ""
-                    if content:
-                        yield {"response": content, "done": False}
+                    if response.is_error:
+                        raise RuntimeError(
+                            f"Chat API HTTP {response.status_code}; check --chat-url, --model, and APOLLO_CHAT_API_KEY / GEMINI_API_KEY"
+                        )
+                    for line_number, line in enumerate(response.iter_lines(), 1):
+                        text_line = line.strip()
+                        if not text_line or not text_line.startswith("data:"):
+                            continue
+                        data = text_line[len("data:"):].strip()
+                        if data == "[DONE]":
+                            done = True
+                            yield {"response": "", "done": True, "done_reason": finish_reason or "stop"}
+                            break
+                        try:
+                            record = json.loads(data)
+                        except (ValueError, TypeError):
+                            raise RuntimeError(f"Chat API malformed JSON at stream line {line_number}") from None
+                        choices = record.get("choices") if isinstance(record, dict) else None
+                        if not isinstance(choices, list) or not choices:
+                            continue
+                        choice = choices[0]
+                        if choice.get("finish_reason"):
+                            finish_reason = choice["finish_reason"]
+                        delta = choice.get("delta") or {}
+                        content = delta.get("content") or ""
+                        if content:
+                            yield {"response": content, "done": False}
+                    break
         except httpx.HTTPError as error:
             raise RuntimeError(
                 f"Chat API transport failure ({type(error).__name__}) after stream line {line_number}; check --chat-url and network"
