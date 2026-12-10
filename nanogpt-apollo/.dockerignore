@@ -6,6 +6,8 @@
 !uv.lock
 !apollo_rag/
 !apollo_rag/**
+!packs/
+!packs/**
 
 # Keep generated files and private artifacts out even inside the app directory.
 **/__pycache__
