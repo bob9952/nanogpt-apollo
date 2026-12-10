@@ -246,9 +246,12 @@ def form_schemas(ddl_dir, form):
 
 
 def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("SER", "EN"),
-          partial_wildcards=True, sql_in_corpus=True, max_menus=10, snapshot_id="sw3_07122026"):
+          partial_wildcards=True, sql_in_corpus=True, max_menus=10, overwrite=False,
+          snapshot_id="sw3_07122026"):
     if output_dir.exists():
-        raise ValueError(f"Output directory already exists: {output_dir}")
+        if not overwrite:
+            raise ValueError(f"Output directory already exists: {output_dir} (pass --overwrite to replace)")
+        shutil.rmtree(output_dir)
     inputs = {key: find_input(metadata_dir, key) for key in INPUT_NAMES}
     slc001_files = sorted(metadata_dir.glob("slc001*.json"))
     if not slc001_files:
@@ -408,13 +411,14 @@ def main(argv=None):
     parser.add_argument("--no-partial-wildcards", action="store_true", help="skip (code1,'!') and ('!',code2)")
     parser.add_argument("--no-sql-in-corpus", action="store_true", help="keep PL/pgSQL only in sw3_lookup.sqlite")
     parser.add_argument("--max-menus", type=int, default=10, help="max menu lines per layout Markdown file (0 = unlimited; full list in sw3_lookup.sqlite)")
+    parser.add_argument("--overwrite", action="store_true", help="replace existing --output directory")
     parser.add_argument("--snapshot-id", default="sw3_07122026")
     args = parser.parse_args(argv)
     manifest = build(args.metadata_dir.resolve(), args.ddl_dir.resolve(), args.output.resolve(),
                      forms=args.form, install_vers=args.ver, langs=tuple(args.lang or ("SER", "EN")),
                      partial_wildcards=not args.no_partial_wildcards,
                      sql_in_corpus=not args.no_sql_in_corpus, max_menus=args.max_menus,
-                     snapshot_id=args.snapshot_id)
+                     overwrite=args.overwrite, snapshot_id=args.snapshot_id)
     print(f"Built {args.output.resolve()}: {len(manifest['forms'])} forms, "
           f"{len(manifest['files'])} corpus files, {manifest['functions']} functions in sw3_lookup.sqlite")
 
