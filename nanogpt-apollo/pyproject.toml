@@ -23,6 +23,9 @@ apollo-rag = "apollo_rag.cli:main"
 [tool.setuptools.packages.find]
 include = ["apollo_rag*"]
 
+[tool.setuptools.package-data]
+apollo_rag = ["static/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["integration: requires the real E5 tokenizer cached locally"]

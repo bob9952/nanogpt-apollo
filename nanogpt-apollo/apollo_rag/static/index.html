@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="sr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Apollo ERP Asistent</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Apollo ERP Asistent</h1>
+      <div id="status" class="meta">Učitavanje...</div>
+    </header>
+
+    <div class="examples">
+      <button type="button" class="chip" data-q="Zašto ne mogu da knjižim dokument? Dokument nije u ravnoteži i sistem nije našao konto zaliha za artikal 56. Šta da proverim?">Knjiženje + konto zaliha</button>
+      <button type="button" class="chip" data-q="Kupac je uplatio fakturu, ali stavka i dalje stoji kao otvorena. Gde u programu povezujem uplatu i fakturu i šta treba da proverim?">Otvorene stavke (FCM012M001)</button>
+      <button type="button" class="chip" data-q="Kako da uradim prenos robe između magacina i proverim stanje zaliha po artiklu?">Prenos robe + stanje zaliha</button>
+    </div>
+
+    <form id="askForm">
+      <textarea id="query" placeholder="Postavite pitanje o Apollo ERP-u (Ctrl+Enter za slanje)..." required></textarea>
+      <button id="sendBtn" class="primary" type="submit">Pitaj</button>
+    </form>
+
+    <div id="history"></div>
+  </div>
+  <script src="./app.js" defer></script>
+</body>
+</html>
