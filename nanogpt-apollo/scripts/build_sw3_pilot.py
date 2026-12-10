@@ -32,13 +32,13 @@ Code steps, in order:
 """
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
 import re
 import shutil
 import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
 
 DOC_FORM = "CDC006M004"
 FORM_CODE = re.compile(r"^wx_([a-z]{3}\d{3}[a-z]\d{3})(pf?\d+[a-z]*)$")
@@ -52,6 +52,7 @@ INPUT_NAMES = {
 
 
 # ---------- reading ----------
+
 
 def sha256_file(path):
     digest = hashlib.sha256()
@@ -73,7 +74,7 @@ def parse_pipe_table(path):
     for line in lines[2:]:
         cells = [cell.strip() for cell in line.split("|")[1:-1]]
         if len(cells) == len(headers):
-            rows.append(dict(zip(headers, cells)))
+            rows.append(dict(zip(headers, cells, strict=False)))
     return rows
 
 
@@ -106,6 +107,7 @@ def code(value):
 
 # ---------- versions, menus, document groups ----------
 
+
 def version_chain(ver, parents):
     chain, current = [], ver
     while current and current not in chain:
@@ -120,8 +122,10 @@ def breadcrumb(menu_p, chain, lang, folders):
     parts, current, visited = [], menu_p, set()
     while current and current not in visited:
         visited.add(current)
-        found = next((folders[key] for ver in chain for key in ((current, ver, lang), (current, ver, "SER"))
-                      if key in folders), None)
+        found = next(
+            (folders[key] for ver in chain for key in ((current, ver, lang), (current, ver, "SER")) if key in folders),
+            None,
+        )
         if not found:
             parts.append(f"{current} [nepoznat roditelj]")
             break
@@ -175,11 +179,17 @@ def code_steps(form, code1, code2, docgroups, partial_wildcards):
 
 # ---------- SLC001 resolution ----------
 
+
 def index_slc001(rows):
     index = {}
     for row in rows:
-        key = (row.get("frm", "").lower(), row.get("lang", ""), row.get("ver", ""),
-               code(row.get("code1")), code(row.get("code2")))
+        key = (
+            row.get("frm", "").lower(),
+            row.get("lang", ""),
+            row.get("ver", ""),
+            code(row.get("code1")),
+            code(row.get("code2")),
+        )
         index.setdefault(key, []).append(row)
     return index
 
@@ -197,8 +207,10 @@ def resolve_fields(index, block, lang, chain, steps):
         for ver in chain:
             for row in index.get((block, lang, ver, code1, code2), ()):
                 resolved.setdefault(row.get("field", ""), (label, row))
-    return sorted(resolved.values(), key=lambda item: (number(item[1].get("y")), number(item[1].get("x")),
-                                                        item[1].get("field", "")))
+    return sorted(
+        resolved.values(),
+        key=lambda item: (number(item[1].get("y")), number(item[1].get("x")), item[1].get("field", "")),
+    )
 
 
 def field_line(label, row):
@@ -210,11 +222,14 @@ def field_line(label, row):
     hint = (row.get("hint") or "").replace("\n", " ").strip()
     if hint:
         parts.append(f'hint="{hint}"')
-    parts.append(f"izvor=`ver={row.get('ver')} code1={code(row.get('code1'))} code2={code(row.get('code2'))} ({label})`")
+    parts.append(
+        f"izvor=`ver={row.get('ver')} code1={code(row.get('code1'))} code2={code(row.get('code2'))} ({label})`"
+    )
     return " | ".join(parts)
 
 
 # ---------- output ----------
+
 
 def write_text(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,8 +243,9 @@ def write_table(conn, name, rows):
     quoted = ", ".join(f'"{column}" TEXT' for column in columns)
     conn.execute(f'CREATE TABLE "{name}" ({quoted})')
     placeholders = ", ".join("?" for _ in columns)
-    conn.executemany(f'INSERT INTO "{name}" VALUES ({placeholders})',
-                     [[row.get(column, "") for column in columns] for row in rows])
+    conn.executemany(
+        f'INSERT INTO "{name}" VALUES ({placeholders})', [[row.get(column, "") for column in columns] for row in rows]
+    )
 
 
 def form_blocks(slc001_rows):
@@ -245,9 +261,19 @@ def form_schemas(ddl_dir, form):
     return sorted(path for path in ddl_dir.glob(f"p_wx_{form.lower()}*") if path.is_dir())
 
 
-def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("SER", "EN"),
-          partial_wildcards=True, sql_in_corpus=True, max_menus=10, overwrite=False,
-          snapshot_id="sw3_07122026"):
+def build(
+    metadata_dir,
+    ddl_dir,
+    output_dir,
+    forms=(),
+    install_vers=(),
+    langs=("SER", "EN"),
+    partial_wildcards=True,
+    sql_in_corpus=True,
+    max_menus=10,
+    overwrite=False,
+    snapshot_id="sw3_07122026",
+):
     if output_dir.exists():
         if not overwrite:
             raise ValueError(f"Output directory already exists: {output_dir} (pass --overwrite to replace)")
@@ -258,8 +284,11 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
         raise FileNotFoundError(f"No slc001*.json export in {metadata_dir}")
 
     parents = {row["ver"]: row.get("ver_p", "") for row in load_rows(inputs["scm004"]) if row.get("ver")}
-    folders = {(row["menu"], row["ver"], row["lang"]): (row["dsc"], row["menu_p"])
-               for row in load_rows(inputs["slc011"]) if row.get("menu")}
+    folders = {
+        (row["menu"], row["ver"], row["lang"]): (row["dsc"], row["menu_p"])
+        for row in load_rows(inputs["slc011"])
+        if row.get("menu")
+    }
     menus = load_rows(inputs["slc002"])
     cdc012 = load_rows(inputs["cdc012"])
     docgroups = {}
@@ -290,24 +319,48 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
         form_variants = [item for item in variants if item[2]["frm"].upper() == form]
         if not form_variants:  # no menu entry: resolve the default ('!', '!') layout
             ver = install_vers[0] if install_vers else "BASE"
-            form_variants = [(ver, version_chain(ver, parents),
-                              {"menu": "(bez menija)", "ver": ver, "frm": form, "menu_p": ""})]
+            form_variants = [
+                (ver, version_chain(ver, parents), {"menu": "(bez menija)", "ver": ver, "frm": form, "menu_p": ""})
+            ]
         for install_ver, chain, row in form_variants:
             code1, code2 = code(row.get("code1")), code(row.get("code2"))
             steps = code_steps(form, code1, code2, docgroups, partial_wildcards)
-            fields = {(block, lang): resolve_fields(index, block, lang, chain, steps)
-                      for block in blocks for lang in langs}
-            signature = hashlib.sha256(json.dumps(
-                [(block, lang, label, r.get("field"), r.get("ver"), r.get("code1"), r.get("code2"), r.get("attrib"))
-                 for (block, lang), entries in sorted(fields.items()) for label, r in entries],
-                ensure_ascii=False).encode()).hexdigest()[:10]
+            fields = {
+                (block, lang): resolve_fields(index, block, lang, chain, steps) for block in blocks for lang in langs
+            }
+            signature = hashlib.sha256(
+                json.dumps(
+                    [
+                        (
+                            block,
+                            lang,
+                            label,
+                            r.get("field"),
+                            r.get("ver"),
+                            r.get("code1"),
+                            r.get("code2"),
+                            r.get("attrib"),
+                        )
+                        for (block, lang), entries in sorted(fields.items())
+                        for label, r in entries
+                    ],
+                    ensure_ascii=False,
+                ).encode()
+            ).hexdigest()[:10]
             layout = layouts.setdefault(signature, {"fields": fields, "steps": steps, "chain": chain, "menus": []})
             title = row.get("dsc_2") or row.get("dsc") or ""
-            layout["menus"].append({
-                "install_ver": install_ver, "menu": row["menu"], "ver": row["ver"], "lang": row.get("lang", ""),
-                "code1": code1, "code2": code2, "title": title,
-                "path": breadcrumb(row.get("menu_p", ""), chain, row.get("lang") or "SER", folders) or "-",
-            })
+            layout["menus"].append(
+                {
+                    "install_ver": install_ver,
+                    "menu": row["menu"],
+                    "ver": row["ver"],
+                    "lang": row.get("lang", ""),
+                    "code1": code1,
+                    "code2": code2,
+                    "title": title,
+                    "path": breadcrumb(row.get("menu_p", ""), chain, row.get("lang") or "SER", folders) or "-",
+                }
+            )
 
         for signature, layout in layouts.items():
             for m in layout["menus"]:
@@ -321,14 +374,24 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
             shown_menus = list(deduped.values())
             first = shown_menus[0]
             steps_text = " -> ".join(f"({c1}, {c2})" for _, c1, c2 in layout["steps"])
-            lines = [f"# Forma `{form}` raspored `{signature}`: {first['title']}", "",
-                     f"Izvoz `{snapshot_id}`. Redosled koda: {steps_text}; "
-                     f"verzije: `{' -> '.join(layout['chain'])}`.", "", "## Meni stavke koje otvaraju ovaj raspored", ""]
+            lines = [
+                f"# Forma `{form}` raspored `{signature}`: {first['title']}",
+                "",
+                f"Izvoz `{snapshot_id}`. Redosled koda: {steps_text}; " f"verzije: `{' -> '.join(layout['chain'])}`.",
+                "",
+                "## Meni stavke koje otvaraju ovaj raspored",
+                "",
+            ]
             capped = shown_menus[:max_menus] if max_menus > 0 else shown_menus
-            lines += [f"- `{m['menu']}` ver=`{m['ver']}` code1=`{m['code1']}` code2=`{m['code2']}` "
-                      f"lang=`{m['lang']}`: {m['path']} -> **{m['title']}**" for m in capped]
+            lines += [
+                f"- `{m['menu']}` ver=`{m['ver']}` code1=`{m['code1']}` code2=`{m['code2']}` "
+                f"lang=`{m['lang']}`: {m['path']} -> **{m['title']}**"
+                for m in capped
+            ]
             if len(shown_menus) > len(capped):
-                lines.append(f"- ... i još {len(shown_menus) - len(capped)} meni stavki u `sw3_lookup.sqlite` (tabela `resolved_menus`).")
+                lines.append(
+                    f"- ... i još {len(shown_menus) - len(capped)} meni stavki u `sw3_lookup.sqlite` (tabela `resolved_menus`)."
+                )
             for (block, lang), entries in sorted(layout["fields"].items()):
                 active = [(label, r) for label, r in entries if r.get("attrib") != "-"]
                 hidden = [r.get("field") for _, r in entries if r.get("attrib") == "-"]
@@ -345,8 +408,15 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
             names = []
             for sql_file in sorted(schema_dir.glob("*.sql")):
                 text = sql_file.read_text(encoding="utf-8", errors="replace")
-                functions.append({"schema": schema_dir.name, "name": sql_file.stem, "form": form,
-                                  "path": f"{schema_dir.name}/{sql_file.name}", "sql": text})
+                functions.append(
+                    {
+                        "schema": schema_dir.name,
+                        "name": sql_file.stem,
+                        "form": form,
+                        "path": f"{schema_dir.name}/{sql_file.name}",
+                        "sql": text,
+                    }
+                )
                 names.append(sql_file.stem)
                 if sql_in_corpus:
                     target = source / "ddl" / schema_dir.name / sql_file.name
@@ -360,18 +430,31 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
         title_summary = "; ".join(shown_titles) or "nema meni stavki u slc002"
         if len(titles) > len(shown_titles):
             title_summary += f" (i još {len(titles) - len(shown_titles)} u sw3_lookup.sqlite)"
-        overview = [f"# Forma `{form}` (G5 Webix `wx_{form.lower()}`)", "",
-                    f"Izvoz `{snapshot_id}`. Nazivi u meniju: {title_summary}.",
-                    "", f"- Blokovi: " + ", ".join(f"`{b}`" for b in blocks),
-                    f"- Rasporedi polja: " + (", ".join(f"`layout_{s}`" for s in layouts) or "nema"), "",
-                    "## PostgreSQL šeme i funkcije", ""] + (schema_lines or ["- nema izvezenih šema"])
+        overview = [
+            f"# Forma `{form}` (G5 Webix `wx_{form.lower()}`)",
+            "",
+            f"Izvoz `{snapshot_id}`. Nazivi u meniju: {title_summary}.",
+            "",
+            "- Blokovi: " + ", ".join(f"`{b}`" for b in blocks),
+            "- Rasporedi polja: " + (", ".join(f"`layout_{s}`" for s in layouts) or "nema"),
+            "",
+            "## PostgreSQL šeme i funkcije",
+            "",
+        ] + (schema_lines or ["- nema izvezenih šema"])
         write_text(source / "forms" / form.lower() / "overview.md", "\n".join(overview) + "\n")
 
     for schema, filename in SHARED_DDL:
         sql_file = ddl_dir / schema / filename
         if sql_file.is_file():
-            functions.append({"schema": schema, "name": sql_file.stem, "form": "",
-                              "path": f"{schema}/{filename}", "sql": sql_file.read_text(encoding="utf-8", errors="replace")})
+            functions.append(
+                {
+                    "schema": schema,
+                    "name": sql_file.stem,
+                    "form": "",
+                    "path": f"{schema}/{filename}",
+                    "sql": sql_file.read_text(encoding="utf-8", errors="replace"),
+                }
+            )
             if sql_in_corpus:
                 target = source / "ddl" / schema / filename
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -384,7 +467,7 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
     generated = sorted(path for path in source.rglob("*") if path.is_file())
     manifest = {
         "snapshot_id": snapshot_id,
-        "built_at": datetime.now(timezone.utc).isoformat(),
+        "built_at": datetime.now(UTC).isoformat(),
         "forms": selected,
         "install_versions": list(install_vers) or "each menu row at its own version",
         "languages": list(langs),
@@ -392,8 +475,10 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
         "sql_in_corpus": sql_in_corpus,
         "inputs": {path.name: sha256_file(path) for path in [*inputs.values(), *slc001_files]},
         "functions": len(functions),
-        "files": [{"path": path.relative_to(source).as_posix(), "bytes": path.stat().st_size,
-                   "sha256": sha256_file(path)} for path in generated],
+        "files": [
+            {"path": path.relative_to(source).as_posix(), "bytes": path.stat().st_size, "sha256": sha256_file(path)}
+            for path in generated
+        ],
     }
     write_text(output_dir / "sw3_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     return manifest
@@ -405,22 +490,41 @@ def main(argv=None):
     parser.add_argument("--metadata-dir", type=Path, default=root / "docs" / "slc001-data")
     parser.add_argument("--ddl-dir", type=Path, default=Path(r"D:\ddl_exports\sw3_07122026"))
     parser.add_argument("--output", type=Path, default=root / "data" / "private" / "sw3-forms-v2")
-    parser.add_argument("--form", action="append", default=[], help="form code, e.g. FCM012M001; default: all in slc001*.json")
-    parser.add_argument("--ver", action="append", default=[], help="installation version, e.g. POSTACG; default: each menu row's own")
+    parser.add_argument(
+        "--form", action="append", default=[], help="form code, e.g. FCM012M001; default: all in slc001*.json"
+    )
+    parser.add_argument(
+        "--ver", action="append", default=[], help="installation version, e.g. POSTACG; default: each menu row's own"
+    )
     parser.add_argument("--lang", action="append", default=[], help="default: SER and EN")
     parser.add_argument("--no-partial-wildcards", action="store_true", help="skip (code1,'!') and ('!',code2)")
     parser.add_argument("--no-sql-in-corpus", action="store_true", help="keep PL/pgSQL only in sw3_lookup.sqlite")
-    parser.add_argument("--max-menus", type=int, default=10, help="max menu lines per layout Markdown file (0 = unlimited; full list in sw3_lookup.sqlite)")
+    parser.add_argument(
+        "--max-menus",
+        type=int,
+        default=10,
+        help="max menu lines per layout Markdown file (0 = unlimited; full list in sw3_lookup.sqlite)",
+    )
     parser.add_argument("--overwrite", action="store_true", help="replace existing --output directory")
     parser.add_argument("--snapshot-id", default="sw3_07122026")
     args = parser.parse_args(argv)
-    manifest = build(args.metadata_dir.resolve(), args.ddl_dir.resolve(), args.output.resolve(),
-                     forms=args.form, install_vers=args.ver, langs=tuple(args.lang or ("SER", "EN")),
-                     partial_wildcards=not args.no_partial_wildcards,
-                     sql_in_corpus=not args.no_sql_in_corpus, max_menus=args.max_menus,
-                     overwrite=args.overwrite, snapshot_id=args.snapshot_id)
-    print(f"Built {args.output.resolve()}: {len(manifest['forms'])} forms, "
-          f"{len(manifest['files'])} corpus files, {manifest['functions']} functions in sw3_lookup.sqlite")
+    manifest = build(
+        args.metadata_dir.resolve(),
+        args.ddl_dir.resolve(),
+        args.output.resolve(),
+        forms=args.form,
+        install_vers=args.ver,
+        langs=tuple(args.lang or ("SER", "EN")),
+        partial_wildcards=not args.no_partial_wildcards,
+        sql_in_corpus=not args.no_sql_in_corpus,
+        max_menus=args.max_menus,
+        overwrite=args.overwrite,
+        snapshot_id=args.snapshot_id,
+    )
+    print(
+        f"Built {args.output.resolve()}: {len(manifest['forms'])} forms, "
+        f"{len(manifest['files'])} corpus files, {manifest['functions']} functions in sw3_lookup.sqlite"
+    )
 
 
 if __name__ == "__main__":

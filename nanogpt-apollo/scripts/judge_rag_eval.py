@@ -10,17 +10,17 @@ Usage (inside Docker or local venv with APOLLO_CHAT_URL + GEMINI_API_KEY set):
 import argparse
 import json
 import os
-from pathlib import Path
 import re
-from statistics import mean
 import sys
+from pathlib import Path
+from statistics import mean
 from time import perf_counter, sleep
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from apollo_rag.ollama import OpenAIChat
+from apollo_rag.remote import OpenAIChat  # noqa: E402
 
 JUDGE_SYSTEM = (
     "You are a strict ERP support evaluator. Score the assistant's Serbian answer against the "
@@ -64,10 +64,12 @@ def judge_prompt(case):
 def score_report(report, chat, *, delay=4.5, case_ids=(), progress=None):
     wanted = set(case_ids)
     targets = [
-        case for case in report.get("cases", [])
+        case
+        for case in report.get("cases", [])
         if (not wanted or case["id"] in wanted)
         and case.get("reference_answer")
-        and case.get("answer") and case["answer"].get("text")
+        and case.get("answer")
+        and case["answer"].get("text")
     ]
     scored = []
     last_started = None
@@ -110,15 +112,21 @@ def main(argv=None):
         return 2
     api_key = os.environ.get("APOLLO_CHAT_API_KEY") or os.environ.get("GEMINI_API_KEY") or ""
     report = json.loads(args.report.read_text(encoding="utf-8"))
-    with OpenAIChat(args.chat_url.strip(), chat_model=args.model, api_key=api_key,
-                    num_ctx=8192, num_predict=512) as chat:
+    with OpenAIChat(
+        args.chat_url.strip(), chat_model=args.model, api_key=api_key, num_ctx=8192, num_predict=512
+    ) as chat:
         result = score_report(
-            report, chat, delay=args.delay, case_ids=args.case_ids,
+            report,
+            chat,
+            delay=args.delay,
+            case_ids=args.case_ids,
             progress=lambda i, n, cid: print(f"Judging {i}/{n} {cid}", file=sys.stderr, flush=True),
         )
     s = result["summary"]
-    print(f"\nJudge: {s['judge_model']} | Scored: {s['scored_cases']} | Mean: {s['mean_score']}/100 "
-          f"| pass={s['pass']} partial={s['partial']} fail={s['fail']}")
+    print(
+        f"\nJudge: {s['judge_model']} | Scored: {s['scored_cases']} | Mean: {s['mean_score']}/100 "
+        f"| pass={s['pass']} partial={s['partial']} fail={s['fail']}"
+    )
     for item in sorted(result["cases"], key=lambda r: r["score"]):
         print(f"  {item['score']:3d} [{item['verdict']:7s}] {item['id']:14s} {item['reason']}")
     if args.output:

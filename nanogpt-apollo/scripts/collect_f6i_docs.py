@@ -12,7 +12,6 @@ from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
-
 FORMATS = {".pdf", ".docx", ".doc"}
 WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -56,9 +55,7 @@ def copy_pdf(original, target):
 def pdf_text(path, command, wsl):
     filename = str(path)
     if wsl:
-        filename = subprocess.check_output(
-            [*command, "wslpath", "-a", filename], timeout=30
-        ).decode("utf-8").strip()
+        filename = subprocess.check_output([*command, "wslpath", "-a", filename], timeout=30).decode("utf-8").strip()
     return subprocess.check_output(
         [*command, "pdftotext", "-layout", "-enc", "UTF-8", filename, "-"],
         stderr=subprocess.PIPE,
@@ -74,8 +71,7 @@ def docx_text(path):
     paragraphs = []
     for paragraph in root.iter(WORD_NS + "p"):
         text = "".join(
-            node.text or "" if node.tag == WORD_NS + "t" else inline.get(node.tag, "")
-            for node in paragraph.iter()
+            node.text or "" if node.tag == WORD_NS + "t" else inline.get(node.tag, "") for node in paragraph.iter()
         )
         if text.strip():
             paragraphs.append(text)
@@ -163,8 +159,14 @@ def main():
             row = dict(source=str(relative), format=path.suffix.lower(), pdf_copy="", text="", error="")
             try:
                 process(path, relative, pdf_root, text_root, command, args.wsl, row)
-            except (OSError, ValueError, subprocess.SubprocessError, BadZipFile,
-                    KeyError, ElementTree.ParseError) as error:
+            except (
+                OSError,
+                ValueError,
+                subprocess.SubprocessError,
+                BadZipFile,
+                KeyError,
+                ElementTree.ParseError,
+            ) as error:
                 row["text"] = "error"
                 row["error"] = type(error).__name__
             writer.writerow(row)

@@ -15,8 +15,16 @@ def put(root, name, text):
 def test_readable_forms_analysis_sql_retained_but_generated_and_vendor_data_rejected(tmp_path):
     good = "forms_10g/analysis/APOLLO/sql/triggers/stock_trigger.sql"
     put(tmp_path, good, "-- original trigger\nbegin post_stock; end;")
-    for name in ("forms_10g/analysis/inventory.json", "forms_10g/analysis/generated.json",
-                 "webix/webix.js", "app.min.js", "config.json", ".env", "trace.har", ".svn/wc.db"):
+    for name in (
+        "forms_10g/analysis/inventory.json",
+        "forms_10g/analysis/generated.json",
+        "webix/webix.js",
+        "app.min.js",
+        "config.json",
+        ".env",
+        "trace.har",
+        ".svn/wc.db",
+    ):
         put(tmp_path, name, "not part of the corpus")
     documents, excluded = collect_inputs([], tmp_path)
     assert [item.path for item in documents] == [good]
@@ -40,40 +48,52 @@ def test_vendor_and_agent_directories_are_excluded_but_custom_application_is_kep
     }
 
 
-@pytest.mark.parametrize("text", [
-    "password = 'private-fixture-literal-974'", '{"api_key": "private-fixture-literal-974"}',
-    "oracle://admin:private-fixture-literal-974@localhost/db", "-----BEGIN PRIVATE KEY-----",
-    "connect admin/private-fixture-literal-974@localdb", "alter user admin identified by unsafe_literal;",
-    'CREATE USER "fixture user"\nIDENTIFIED BY "private-fixture-literal-974";',
-    "CREATE DATABASE LINK fixture_link CONNECT TO fixture_user IDENTIFIED BY unsafe_literal;",
-    "ALTER DATABASE LINK fixture_link CONNECT TO fixture_user IDENTIFIED BY unsafe_literal;",
-    "CREATE PUBLIC DATABASE LINK fixture_link\nCONNECT TO fixture_user\nIDENTIFIED BY unsafe_literal;",
-    "<connection><password>private-fixture-literal-974</password></connection>",
-    '<connection><auth:apiKey xmlns:auth="urn:fixture">private-fixture-literal-974</auth:apiKey></connection>',
-    "<password><![CDATA[fixture-private-value-974]]></password>",
-    "<password>\n<![CDATA[\nfixture-private-value-974\n]]>\n</password>",
-    '<auth:apiKey xmlns:auth="urn:fixture"><![CDATA[fixture-private-value-974]]></auth:apiKey>',
-    "<password><value>fixture-private-value-974</value></password>",
-    "<password>${DB_PASSWORD}fixture-private-value-974</password>",
-    "<password>TODO: fixture-private-value-974</password>",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password = 'private-fixture-literal-974'",
+        '{"api_key": "private-fixture-literal-974"}',
+        "oracle://admin:private-fixture-literal-974@localhost/db",
+        "-----BEGIN PRIVATE KEY-----",
+        "connect admin/private-fixture-literal-974@localdb",
+        "alter user admin identified by unsafe_literal;",
+        'CREATE USER "fixture user"\nIDENTIFIED BY "private-fixture-literal-974";',
+        "CREATE DATABASE LINK fixture_link CONNECT TO fixture_user IDENTIFIED BY unsafe_literal;",
+        "ALTER DATABASE LINK fixture_link CONNECT TO fixture_user IDENTIFIED BY unsafe_literal;",
+        "CREATE PUBLIC DATABASE LINK fixture_link\nCONNECT TO fixture_user\nIDENTIFIED BY unsafe_literal;",
+        "<connection><password>private-fixture-literal-974</password></connection>",
+        '<connection><auth:apiKey xmlns:auth="urn:fixture">private-fixture-literal-974</auth:apiKey></connection>',
+        "<password><![CDATA[fixture-private-value-974]]></password>",
+        "<password>\n<![CDATA[\nfixture-private-value-974\n]]>\n</password>",
+        '<auth:apiKey xmlns:auth="urn:fixture"><![CDATA[fixture-private-value-974]]></auth:apiKey>',
+        "<password><value>fixture-private-value-974</value></password>",
+        "<password>${DB_PASSWORD}fixture-private-value-974</password>",
+        "<password>TODO: fixture-private-value-974</password>",
+    ],
+)
 def test_credential_bearing_content_is_detected(text):
     assert secret_bearing(text)
 
 
-@pytest.mark.parametrize("text", [
-    "password = ''", "password = os.getenv('DB_PASSWORD')", "api_key: <your-key>",
-    "select stock_account from ledger;", "password = :password",
-    "<connection><password></password></connection>",
-    "<connection><password>TODO: load from env or secrets vault</password></connection>",
-    "<password> \n </password>",
-    "<password>${DB_PASSWORD}</password>",
-    "<password> $DB_PASSWORD </password>",
-    "Locations are identified by their code.",
-    "One financial item is identified by its account.",
-    "These software components are identified by\nunique codes.",
-    "Create user documentation; locations are identified by their code.",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password = ''",
+        "password = os.getenv('DB_PASSWORD')",
+        "api_key: <your-key>",
+        "select stock_account from ledger;",
+        "password = :password",
+        "<connection><password></password></connection>",
+        "<connection><password>TODO: load from env or secrets vault</password></connection>",
+        "<password> \n </password>",
+        "<password>${DB_PASSWORD}</password>",
+        "<password> $DB_PASSWORD </password>",
+        "Locations are identified by their code.",
+        "One financial item is identified by its account.",
+        "These software components are identified by\nunique codes.",
+        "Create user documentation; locations are identified by their code.",
+    ],
+)
 def test_nonliteral_placeholders_and_business_sql_remain_eligible(text):
     assert not secret_bearing(text)
 
@@ -113,15 +133,26 @@ def test_symlink_cannot_escape_source_root(tmp_path):
 
 
 def test_erp_sql_with_config_token_or_inventory_names_and_plpgsql_calls_is_retained(tmp_path):
-    put(tmp_path, "wx_lib3/find_configuration.sql", "create function wx_lib3.find_configuration() returns void as $$ begin perform 1; end; $$;")
-    put(tmp_path, "wx_lib3/clear_grid_config.sql", "create function wx_lib3.clear_grid_config() returns void as $$ begin perform 1; end; $$;")
-    put(tmp_path, "wx_lib4/wx_refresh_token.sql",
+    put(
+        tmp_path,
+        "wx_lib3/find_configuration.sql",
+        "create function wx_lib3.find_configuration() returns void as $$ begin perform 1; end; $$;",
+    )
+    put(
+        tmp_path,
+        "wx_lib3/clear_grid_config.sql",
+        "create function wx_lib3.clear_grid_config() returns void as $$ begin perform 1; end; $$;",
+    )
+    put(
+        tmp_path,
+        "wx_lib4/wx_refresh_token.sql",
         "create function wx_lib4.wx_refresh_token() returns text as $$\n"
         "declare auth_token text;\n"
         "begin\n"
         "  auth_token := json_apollo.get_param_tx('token');\n"
         "  return auth_token;\n"
-        "end; $$;")
+        "end; $$;",
+    )
     put(tmp_path, "lin/stock_inventory_report.sql", "select item, qty from lin003;")
     put(tmp_path, "db_secrets.sql", "select 1;")
     documents, excluded = collect_inputs([], tmp_path)
@@ -132,6 +163,4 @@ def test_erp_sql_with_config_token_or_inventory_names_and_plpgsql_calls_is_retai
         "wx_lib4/wx_refresh_token.sql",
         "lin/stock_inventory_report.sql",
     }
-    assert {item["path"]: item["reason"] for item in excluded} == {
-        "db_secrets.sql": "configuration-or-credentials"
-    }
+    assert {item["path"]: item["reason"] for item in excluded} == {"db_secrets.sql": "configuration-or-credentials"}

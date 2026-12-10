@@ -3,8 +3,7 @@ from apollo_rag.inputs import SourceDocument, sha256
 
 
 def document(text, kind="manual"):
-    return SourceDocument(kind, "guide.txt", "/local/guide.txt",
-                          sha256(text.encode()), "utf-8", text)
+    return SourceDocument(kind, "guide.txt", "/local/guide.txt", sha256(text.encode()), "utf-8", text)
 
 
 def test_header_toc_cleanup_preserves_stock_account_instructions_and_lines(tokenizer):
@@ -31,7 +30,10 @@ def test_header_toc_cleanup_preserves_stock_account_instructions_and_lines(token
     for chunk in chunks:
         for span in chunk["spans"]:
             original = text.split("\n")[span["line_start"] - 1]
-            assert chunk["text"][span["text_start"]:span["text_end"]] == original[span["column_start"]:span["column_end"]]
+            assert (
+                chunk["text"][span["text_start"] : span["text_end"]]
+                == original[span["column_start"] : span["column_end"]]
+            )
 
 
 def test_long_passage_retains_every_character_with_bounded_overlap_and_exact_count(tokenizer):
@@ -51,7 +53,7 @@ def test_long_passage_retains_every_character_with_bounded_overlap_and_exact_cou
         rebuilt += chunk["text"][overlap:]
         previous_end = chunk["passage_end"]
     assert rebuilt == source.text
-    assert all(left["passage_end"] > right["passage_start"] for left, right in zip(chunks, chunks[1:]))
+    assert all(left["passage_end"] > right["passage_start"] for left, right in zip(chunks, chunks[1:], strict=False))
 
 
 def test_comments_and_indentation_preserved_and_ids_repeat(tokenizer):
@@ -59,7 +61,9 @@ def test_comments_and_indentation_preserved_and_ids_repeat(tokenizer):
     chunks, _ = document_chunks(source, tokenizer, {"revision": "177", "local_status": "modified"})
     assert "-- stock movement comment" in "\n".join(chunk["text"] for chunk in chunks)
     assert any("    null;" in chunk["text"] for chunk in chunks)
-    assert [chunk["id"] for chunk in chunks] == [chunk["id"] for chunk in document_chunks(source, tokenizer, {"revision": "177", "local_status": "modified"})[0]]
+    assert [chunk["id"] for chunk in chunks] == [
+        chunk["id"] for chunk in document_chunks(source, tokenizer, {"revision": "177", "local_status": "modified"})[0]
+    ]
     assert all(chunk["svn"]["local_status"] == "modified" for chunk in chunks)
 
 
@@ -104,13 +108,20 @@ def test_inline_formfeed_spans_map_to_full_original_physical_line(tokenizer):
     for chunk in chunks:
         for span in chunk["spans"]:
             original = text.split("\n")[span["line_start"] - 1]
-            assert chunk["text"][span["text_start"]:span["text_end"]] == original[span["column_start"]:span["column_end"]]
+            assert (
+                chunk["text"][span["text_start"] : span["text_end"]]
+                == original[span["column_start"] : span["column_end"]]
+            )
 
 
 def test_numbered_steps_and_multipage_lists_keep_parent_form_section(tokenizer):
     pages = []
     for p in range(1, 7):
-        header = f"   {59 + p}        ApolloG4 - Uputstvo za upotrebu" if p % 2 == 0 else "Prodaja i nabavka        " + str(59 + p)
+        header = (
+            f"   {59 + p}        ApolloG4 - Uputstvo za upotrebu"
+            if p % 2 == 0
+            else "Prodaja i nabavka        " + str(59 + p)
+        )
         footer = "© 2005 - 2010 A pollo - Business Solutions"
         if p == 2:
             body = (

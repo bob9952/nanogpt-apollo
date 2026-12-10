@@ -36,7 +36,8 @@ def test_synthetic_secret_never_echoed_into_any_artifact(tmp_path, tokenizer):
     (root / "unsafe.py").write_text(f"password = '{literal}'", encoding="utf-8")
     (root / "metadata.xml").write_text(f"<connection><password>{literal}</password></connection>", encoding="utf-8")
     (root / "document.xml").write_text(
-        f"<connection><password><![CDATA[{cdata_literal}]]></password></connection>", encoding="utf-8",
+        f"<connection><password><![CDATA[{cdata_literal}]]></password></connection>",
+        encoding="utf-8",
     )
     (root / "safe.sql").write_text("-- stock account posting\nbegin post_stock; end;", encoding="utf-8")
     output = tmp_path / "bundle"
@@ -114,10 +115,16 @@ def test_failed_tokenizer_loading_has_no_output(tmp_path, monkeypatch):
     assert not (tmp_path / "bundle").exists()
 
 
-@pytest.mark.parametrize("kwargs", [
-    {"max_tokens": 385}, {"max_tokens": 31}, {"overlap_tokens": 100},
-    {"max_file_bytes": 0}, {"max_total_bytes": -1},
-])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"max_tokens": 385},
+        {"max_tokens": 31},
+        {"overlap_tokens": 100},
+        {"max_file_bytes": 0},
+        {"max_total_bytes": -1},
+    ],
+)
 def test_invalid_limits_are_explicit(tmp_path, tokenizer, kwargs):
     with pytest.raises(ValueError):
         prepare([manual(tmp_path)], None, tmp_path / "bundle", tokenizer=tokenizer, **kwargs)

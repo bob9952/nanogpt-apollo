@@ -1,12 +1,12 @@
 """Build a complete private corpus, then publish it by a same-volume rename."""
 
-from collections import Counter
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import shutil
 import tempfile
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
 
 from . import __version__
 from .chunks import document_chunks
@@ -60,9 +60,20 @@ def validate_paths(manuals, source_root, output):
     return manuals, source_root, output
 
 
-def prepare(manuals, source_root, output, *, tokenizer=None, tokenizer_cache=DEFAULT_CACHE,
-            tokenizer_revision="main", offline=False, max_tokens=384, overlap_tokens=32,
-            max_file_bytes=2 * 1024 * 1024, max_total_bytes=64 * 1024 * 1024):
+def prepare(
+    manuals,
+    source_root,
+    output,
+    *,
+    tokenizer=None,
+    tokenizer_cache=DEFAULT_CACHE,
+    tokenizer_revision="main",
+    offline=False,
+    max_tokens=384,
+    overlap_tokens=32,
+    max_file_bytes=2 * 1024 * 1024,
+    max_total_bytes=64 * 1024 * 1024,
+):
     manuals, source_root, output = validate_paths(manuals, source_root, output)
     if not 32 <= max_tokens <= 384:
         raise ValueError("--max-tokens must be between 32 and 384, including prefix and special tokens")
@@ -81,21 +92,34 @@ def prepare(manuals, source_root, output, *, tokenizer=None, tokenizer_cache=DEF
         raise ValueError("No safe readable input documents remain; check input selection and limits")
     if tokenizer is None:
         tokenizer = load_tokenizer(tokenizer_cache, tokenizer_revision, offline)
-    svn_files, svn_summary = read_svn(source_root) if source_root else (
-        {}, {"availability": "not-applicable", "reason": "manuals-only"}
+    svn_files, svn_summary = (
+        read_svn(source_root) if source_root else ({}, {"availability": "not-applicable", "reason": "manuals-only"})
     )
     all_chunks, sources = [], []
     for document in documents:
-        svn = file_svn(document.path, svn_files, svn_summary) if document.kind == "source" else {
-            "availability": "not-applicable", "revision": None, "local_status": None,
-        }
+        svn = (
+            file_svn(document.path, svn_files, svn_summary)
+            if document.kind == "source"
+            else {
+                "availability": "not-applicable",
+                "revision": None,
+                "local_status": None,
+            }
+        )
         chunks, cleanup = document_chunks(document, tokenizer, svn, max_tokens, overlap_tokens)
         all_chunks.extend(chunks)
-        sources.append({
-            "kind": document.kind, "path": document.path, "absolute_path": document.absolute_path,
-            "source_hash": document.source_hash, "encoding": document.encoding,
-            "svn": svn, "chunks": len(chunks), "cleanup": cleanup,
-        })
+        sources.append(
+            {
+                "kind": document.kind,
+                "path": document.path,
+                "absolute_path": document.absolute_path,
+                "source_hash": document.source_hash,
+                "encoding": document.encoding,
+                "svn": svn,
+                "chunks": len(chunks),
+                "cleanup": cleanup,
+            }
+        )
     if not all_chunks:
         raise ValueError("Inputs contain no passages after cleanup")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -108,24 +132,33 @@ def prepare(manuals, source_root, output, *, tokenizer=None, tokenizer_cache=DEF
         sample = ["# Private sample passages", "", "This file contains selected private corpus content.", ""]
         for kind in ("manual", "source"):
             for chunk in [item for item in all_chunks if item["kind"] == kind][:3]:
-                sample += [f"## {chunk['path']}:{chunk['line_start']}-{chunk['line_end']}",
-                           "", chunk["text"], ""]
+                sample += [f"## {chunk['path']}:{chunk['line_start']}-{chunk['line_end']}", "", chunk["text"], ""]
         (staging / "sample_passages.md").write_text("\n".join(sample), encoding="utf-8", newline="\n")
         hashes = {
             name: sha256((staging / name).read_bytes())
             for name in ("chunks.jsonl", "exclusions.jsonl", "sample_passages.md")
         }
         manifest = {
-            "schema_version": 1, "application_version": __version__,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "schema_version": 1,
+            "application_version": __version__,
+            "created_at": datetime.now(UTC).isoformat(),
             "manuals": [str(path) for path in manuals],
             "source_root": str(source_root) if source_root else None,
-            "svn": svn_summary, "tokenizer": tokenizer.identity,
-            "settings": {"max_tokens": max_tokens, "overlap_tokens": overlap_tokens,
-                         "max_file_bytes": max_file_bytes, "max_total_bytes": max_total_bytes,
-                         "source_encodings": ["utf-8-sig", "cp1250"], "manual_encoding": "utf-8-sig",
-                         "extensions": sorted(EXTENSIONS), "excluded_directories": sorted(SKIP_DIRS)},
-            "sources": sources, "document_count": len(sources), "chunk_count": len(all_chunks),
+            "svn": svn_summary,
+            "tokenizer": tokenizer.identity,
+            "settings": {
+                "max_tokens": max_tokens,
+                "overlap_tokens": overlap_tokens,
+                "max_file_bytes": max_file_bytes,
+                "max_total_bytes": max_total_bytes,
+                "source_encodings": ["utf-8-sig", "cp1250"],
+                "manual_encoding": "utf-8-sig",
+                "extensions": sorted(EXTENSIONS),
+                "excluded_directories": sorted(SKIP_DIRS),
+            },
+            "sources": sources,
+            "document_count": len(sources),
+            "chunk_count": len(all_chunks),
             "exclusion_counts": dict(sorted(Counter(item["reason"] for item in exclusions).items())),
             "files": hashes,
         }

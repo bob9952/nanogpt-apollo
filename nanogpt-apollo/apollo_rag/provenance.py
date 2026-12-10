@@ -1,8 +1,8 @@
 """SVN working-copy metadata only. No URL targets and no network flags."""
 
-from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 
 def parse_svn(info_xml: str, status_xml: str, root: Path):
@@ -23,9 +23,9 @@ def parse_svn(info_xml: str, status_xml: str, root: Path):
             continue
         files[name] = {
             "revision": entry.get("revision"),
-            "last_changed_revision": entry.find("commit").get("revision")
-            if entry.find("commit") is not None else None,
-            "local_status": "normal", "property_status": "normal",
+            "last_changed_revision": entry.find("commit").get("revision") if entry.find("commit") is not None else None,
+            "local_status": "normal",
+            "property_status": "normal",
             "availability": "available",
         }
     for entry in ET.fromstring(status_xml).iter("entry"):
@@ -33,10 +33,14 @@ def parse_svn(info_xml: str, status_xml: str, root: Path):
         status = entry.find("wc-status")
         if name is None or status is None:
             continue
-        item = files.setdefault(name, {
-            "revision": status.get("revision"), "last_changed_revision": None,
-            "availability": "available",
-        })
+        item = files.setdefault(
+            name,
+            {
+                "revision": status.get("revision"),
+                "last_changed_revision": None,
+                "availability": "available",
+            },
+        )
         item.update(local_status=status.get("item"), property_status=status.get("props"))
     root_entry = ET.fromstring(info_xml).find("entry")
     if root_entry is None:
@@ -52,10 +56,16 @@ def read_svn(root: Path):
     if not (root / ".svn").is_dir():
         return {}, {"availability": "unavailable", "reason": "no-working-copy-metadata"}
     try:
+
         def run(args):
             return subprocess.run(
-                ["svn", *args, "."], cwd=root, check=True, capture_output=True,
-                text=True, encoding="utf-8", timeout=120,
+                ["svn", *args, "."],
+                cwd=root,
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=120,
             ).stdout
 
         info = run(["info", "--xml", "--depth", "infinity"])
@@ -70,9 +80,17 @@ def file_svn(path: str, files: dict, summary: dict):
     if path in files:
         return files[path]
     if summary["availability"] == "available":
-        return {"availability": "available", "revision": None,
-                "last_changed_revision": None, "local_status": "unversioned",
-                "property_status": None}
-    return {"availability": "unavailable", "revision": None,
-            "last_changed_revision": None, "local_status": "unknown",
-            "property_status": None}
+        return {
+            "availability": "available",
+            "revision": None,
+            "last_changed_revision": None,
+            "local_status": "unversioned",
+            "property_status": None,
+        }
+    return {
+        "availability": "unavailable",
+        "revision": None,
+        "last_changed_revision": None,
+        "local_status": "unknown",
+        "property_status": None,
+    }

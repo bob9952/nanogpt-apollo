@@ -1,5 +1,5 @@
-from html import escape
 import subprocess
+from html import escape
 
 from apollo_rag.provenance import file_svn, parse_svn, read_svn
 

@@ -1,43 +1,48 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
-from .prepare import prepare
-from .tokenizer import DEFAULT_CACHE
-from .index import build_index
-from .chroma import chroma_errors, connect
-from .ollama import (
-    CHAT_MODEL, DEFAULT_URL, DIMENSION, EMBED_MODEL, EMBED_PREFIX, EMBED_PREFIXES,
-    NUM_CTX, NUM_PREDICT, Ollama, OpenAIChat,
-)
-from .retrieval import search
 from .answers import ask, print_answer_details
-from .evaluation import evaluate, load_cases, sft_examples
+from .chroma import chroma_errors, connect
+from .evaluation import evaluate, load_cases
+from .index import build_index
+from .ollama import (
+    CHAT_MODEL,
+    DEFAULT_URL,
+    DIMENSION,
+    EMBED_MODEL,
+    EMBED_PREFIX,
+    EMBED_PREFIXES,
+    NUM_CTX,
+    NUM_PREDICT,
+    Ollama,
+)
+from .pack import load_pack
+from .prepare import prepare
 from .ranking import RANKERS
+from .remote import OpenAIChat, OpenAIEmbedder
+from .retrieval import search
+from .tokenizer import DEFAULT_CACHE
 from .web import serve
 
 
-def main(argv=None):
+def _build_parser():
     parser = argparse.ArgumentParser(description="Private, traceable Apollo ERP retrieval")
     commands = parser.add_subparsers(dest="command", required=True)
-    command = commands.add_parser("prepare", help="build traceable passages; no indexing or model training")
-    command.add_argument("--manual", dest="manuals", action="append", type=Path, default=[], help="UTF-8 manual; repeat for each file")
-    command.add_argument("--source-root", type=Path, help="read-only local source checkout")
-    command.add_argument("--output", type=Path, required=True, help="new directory outside the source checkout")
-    command.add_argument("--tokenizer-cache", type=Path, default=DEFAULT_CACHE)
-    command.add_argument("--tokenizer-revision", default="main", help="Hugging Face commit or ref; resolved commit recorded")
-    command.add_argument("--offline", action="store_true", help="require tokenizer already present in the local cache")
-    command.add_argument("--max-tokens", type=int, default=384)
-    command.add_argument("--overlap-tokens", type=int, default=32)
-    command.add_argument("--max-file-bytes", type=int, default=2 * 1024 * 1024)
-    command.add_argument("--max-total-bytes", type=int, default=64 * 1024 * 1024)
-    command = commands.add_parser("export-sft", help="export reviewed training cases as private chat JSONL")
-    command.add_argument("--cases", type=Path, required=True, help="separate reviewed training cases")
-    command.add_argument("--holdout", type=Path, required=True, help="evaluation cases to exclude")
-    command.add_argument("--corpus", type=Path, required=True)
-    command.add_argument("--num-predict", type=int, default=NUM_PREDICT)
+
+    prep = commands.add_parser("prepare", help="build traceable passages; no indexing or model training")
+    prep.add_argument(
+        "--manual", dest="manuals", action="append", type=Path, default=[], help="UTF-8 manual; repeat for each file"
+    )
+    prep.add_argument("--source-root", type=Path, help="read-only local source checkout")
+    prep.add_argument("--output", type=Path, required=True, help="new directory outside the source checkout")
+    prep.add_argument("--tokenizer-cache", type=Path, default=DEFAULT_CACHE)
+    prep.add_argument("--max-file-bytes", type=int, default=1024 * 1024)
+    prep.add_argument("--max-tokens", type=int, default=384)
+    prep.add_argument("--overlap-tokens", type=int, default=64)
+
     for name, help_text in (
         ("doctor", "check Chroma heartbeat and required Ollama models; never download"),
         ("index", "embed a verified corpus into a resumable Chroma collection"),
@@ -50,152 +55,247 @@ def main(argv=None):
         command.add_argument("--ollama-url", default=os.environ.get("OLLAMA_URL", DEFAULT_URL))
         command.add_argument("--chroma-host", default=os.environ.get("CHROMA_HOST", "127.0.0.1"))
         command.add_argument("--chroma-port", type=int, default=os.environ.get("CHROMA_PORT", "8000"))
-        command.add_argument("--embed-model", default=os.environ.get("APOLLO_EMBED_MODEL", EMBED_MODEL),
-                             help="exact local Ollama embedding model tag")
-        command.add_argument("--embed-dim", type=int, default=os.environ.get("APOLLO_EMBED_DIM", str(DIMENSION)),
-                             help=f"embedding vector dimension (default {DIMENSION})")
-        command.add_argument("--embed-prefix", choices=EMBED_PREFIXES,
-                             default=os.environ.get("APOLLO_EMBED_PREFIX", EMBED_PREFIX),
-                             help="embedding prefix scheme: e5 ('passage: '/'query: ') or none (e.g. bge-m3)")
+        command.add_argument(
+            "--embed-url",
+            default=os.environ.get("APOLLO_EMBED_URL", ""),
+            help="optional OpenAI-compatible embeddings base URL (e.g. Gemini API); uses local Ollama when omitted",
+        )
+        command.add_argument(
+            "--embed-model",
+            default=os.environ.get("APOLLO_EMBED_MODEL", EMBED_MODEL),
+            help="embedding model name (Ollama tag or remote model)",
+        )
+        command.add_argument(
+            "--embed-dim",
+            type=int,
+            default=os.environ.get("APOLLO_EMBED_DIM", str(DIMENSION)),
+            help=f"embedding vector dimension (default {DIMENSION})",
+        )
+        command.add_argument(
+            "--embed-prefix",
+            choices=EMBED_PREFIXES,
+            default=os.environ.get("APOLLO_EMBED_PREFIX", EMBED_PREFIX),
+            help="embedding prefix scheme: e5 ('passage: '/'query: ') or none (e.g. bge-m3, gemini)",
+        )
         if name in {"doctor", "ask", "serve", "evaluate"}:
-            command.add_argument("--model", default=os.environ.get("APOLLO_CHAT_MODEL", CHAT_MODEL),
-                                 help="chat model name (Ollama tag or remote OpenAI-compatible model)")
+            command.add_argument(
+                "--model",
+                default=os.environ.get("APOLLO_CHAT_MODEL", CHAT_MODEL),
+                help="chat model name (Ollama tag or remote OpenAI-compatible model)",
+            )
         if name in {"ask", "serve", "evaluate"}:
-            command.add_argument("--chat-url", default=os.environ.get("APOLLO_CHAT_URL", ""),
-                                 help="optional OpenAI-compatible chat base URL (e.g. Gemini API or Modal vLLM); API key read from APOLLO_CHAT_API_KEY or GEMINI_API_KEY")
-            command.add_argument("--num-ctx", type=int,
-                                 default=os.environ.get("APOLLO_NUM_CTX", str(NUM_CTX)),
-                                 help=f"Ollama context window budget (default {NUM_CTX})")
-            command.add_argument("--num-predict", type=int, default=NUM_PREDICT,
-                                 help=f"maximum generated tokens (default {NUM_PREDICT})")
+            command.add_argument(
+                "--chat-url",
+                default=os.environ.get("APOLLO_CHAT_URL", ""),
+                help="optional OpenAI-compatible chat base URL (e.g. Gemini API or Modal vLLM)",
+            )
+            command.add_argument(
+                "--num-ctx",
+                type=int,
+                default=os.environ.get("APOLLO_NUM_CTX", str(NUM_CTX)),
+                help=f"context window budget (default {NUM_CTX})",
+            )
+            command.add_argument(
+                "--num-predict", type=int, default=NUM_PREDICT, help=f"max generated tokens (default {NUM_PREDICT})"
+            )
         if name == "doctor":
             continue
         command.add_argument("--corpus", type=Path, required=True)
-        command.add_argument("--collection", required=True, help="Chroma collection name; use a new name for changed corpus/model/scope")
+        command.add_argument(
+            "--collection", required=True, help="Chroma collection name; use a new name for changed corpus/model/scope"
+        )
         command.add_argument("--kind", choices=("manual", "source", "both"), default="both")
         if name == "index":
             command.add_argument("--batch-size", type=int, default=16)
+            continue
+        command.add_argument(
+            "--pack",
+            default=os.environ.get("APOLLO_PACK") or None,
+            help="domain pack YAML path (default: packs/apollo/pack.yaml; pass 'none' for empty generic pack)",
+        )
+        command.add_argument("--ranker", choices=RANKERS, default="routed")
+        command.add_argument("--top-k", type=int, default=10 if name == "evaluate" else (5 if name == "serve" else 3))
+        if name == "serve":
+            command.add_argument("--host", default=os.environ.get("APOLLO_WEB_HOST", "127.0.0.1"))
+            command.add_argument("--port", type=int, default=int(os.environ.get("APOLLO_WEB_PORT", "8787")))
+            command.add_argument(
+                "--feedback-log",
+                type=Path,
+                default=Path(os.environ.get("APOLLO_FEEDBACK_LOG", "data/private/feedback.jsonl")),
+            )
+        elif name == "evaluate":
+            command.add_argument("--cases", type=Path, required=True)
+            command.add_argument(
+                "--case", dest="case_ids", action="append", default=[], help="case ID; repeat to select more"
+            )
+            command.add_argument("--domain", help="filter by the benchmark case domain")
+            command.add_argument("--context-k", type=int, default=3)
+            command.add_argument("--answers", action="store_true", help="generate answers as well as search")
+            command.add_argument(
+                "--gold-context", action="store_true", help="generate using reviewed evidence directly"
+            )
+            command.add_argument(
+                "--gold-notes", action="store_true", help="use reviewed source notes instead of whole passages"
+            )
+            command.add_argument(
+                "--delay",
+                type=float,
+                default=0.0,
+                help="minimum seconds between answer generation calls (e.g. 4.5 for 15 RPM)",
+            )
         else:
-            command.add_argument("--ranker", choices=RANKERS, default="legacy")
-            command.add_argument("--split-query", action="store_true",
-                                 help="prioritize evidence for stock-account and balance symptoms; requires hybrid")
-            command.add_argument("--top-k", type=int, default=10 if name == "evaluate" else (5 if name == "serve" else 3))
-            if name == "serve":
-                command.add_argument("--host", default=os.environ.get("APOLLO_WEB_HOST", "127.0.0.1"))
-                command.add_argument("--port", type=int, default=int(os.environ.get("APOLLO_WEB_PORT", "8787")))
-                command.add_argument("--feedback-log", type=Path,
-                                     default=Path(os.environ.get("APOLLO_FEEDBACK_LOG", "data/private/feedback.jsonl")))
-            elif name == "evaluate":
-                command.add_argument("--cases", type=Path, required=True)
-                command.add_argument("--case", dest="case_ids", action="append", default=[], help="case ID; repeat to select more")
-                command.add_argument("--domain", help="filter by the benchmark case domain")
-                command.add_argument("--context-k", type=int, default=3)
-                command.add_argument("--answers", action="store_true", help="run Qwen as well as search")
-                command.add_argument("--use-focus", action="store_true", help="use the supplied focused queries with hybrid ranking")
-                command.add_argument("--gold-context", action="store_true", help="generate using reviewed evidence directly")
-                command.add_argument("--gold-notes", action="store_true",
-                                     help="use reviewed source notes instead of whole passages; requires --gold-context")
-                command.add_argument("--delay", type=float, default=0.0,
-                                     help="minimum seconds between answer generation calls (e.g. 4.5 for 15 RPM)")
-            else:
-                command.add_argument("query")
-                command.add_argument("--subquery", dest="subqueries", action="append", default=[],
-                                     help="focused search to fuse with the main query; requires hybrid")
-    args = vars(parser.parse_args(argv))
+            command.add_argument("query")
+            command.add_argument(
+                "--subquery",
+                dest="subqueries",
+                action="append",
+                default=[],
+                help="focused search to fuse with the main query; requires hybrid",
+            )
+    return parser
+
+
+def _make_clients(args):
+    endpoint = args.pop("ollama_url")
+    embed_url = args.pop("embed_url", "").strip()
+    chat_url = args.pop("chat_url", "").strip()
+    chat_model = args.pop("model", CHAT_MODEL)
+    embed_model = args.pop("embed_model", EMBED_MODEL)
+    dimension = args.pop("embed_dim", DIMENSION)
+    embed_prefix = args.pop("embed_prefix", EMBED_PREFIX)
+    num_ctx = args.pop("num_ctx", NUM_CTX)
+    num_predict = args.pop("num_predict", NUM_PREDICT)
+    api_key = os.environ.get("APOLLO_CHAT_API_KEY") or os.environ.get("GEMINI_API_KEY") or ""
+    embed_api_key = os.environ.get("APOLLO_EMBED_API_KEY") or api_key
+
+    ollama = Ollama(
+        endpoint,
+        chat_model=chat_model,
+        embed_model=embed_model,
+        dimension=dimension,
+        embed_prefix=embed_prefix,
+        num_ctx=num_ctx,
+        num_predict=num_predict,
+    )
+    embedder = (
+        OpenAIEmbedder(
+            embed_url,
+            embed_model=embed_model,
+            dimension=dimension,
+            embed_prefix=embed_prefix,
+            api_key=embed_api_key,
+        )
+        if embed_url
+        else ollama
+    )
+    chat_client = (
+        OpenAIChat(chat_url, chat_model=chat_model, api_key=api_key, num_ctx=num_ctx, num_predict=num_predict)
+        if chat_url
+        else None
+    )
+    return ollama, embedder, chat_client, chat_model
+
+
+def main(argv=None):
+    args = vars(_build_parser().parse_args(argv))
     operation = args.pop("command")
     try:
         if operation == "prepare":
             manifest = prepare(**args)
             print(f"Prepared {manifest['document_count']} documents, {manifest['chunk_count']} chunks.")
             print(f"Corpus fingerprint: {manifest['corpus_fingerprint']}")
-        elif operation == "export-sft":
-            cases = load_cases(args.pop("cases"))
-            holdout = load_cases(args.pop("holdout"))
-            for row in sft_examples(cases, holdout, **args):
-                print(json.dumps(row, ensure_ascii=False))
-        else:
-            endpoint = args.pop("ollama_url")
-            chat_model = args.pop("model", CHAT_MODEL)
-            chat_url = args.pop("chat_url", "").strip()
-            embed_model = args.pop("embed_model", EMBED_MODEL)
-            dimension = args.pop("embed_dim", DIMENSION)
-            embed_prefix = args.pop("embed_prefix", EMBED_PREFIX)
-            num_ctx = args.pop("num_ctx", NUM_CTX)
-            num_predict = args.pop("num_predict", NUM_PREDICT)
-            api_key = os.environ.get("APOLLO_CHAT_API_KEY") or os.environ.get("GEMINI_API_KEY") or ""
-            with Ollama(endpoint, chat_model=chat_model, embed_model=embed_model,
-                        dimension=dimension, embed_prefix=embed_prefix,
-                        num_ctx=num_ctx, num_predict=num_predict) as ollama:
-                chat_client = OpenAIChat(chat_url, chat_model=chat_model, api_key=api_key,
-                                         num_ctx=num_ctx, num_predict=num_predict) if chat_url else None
-                try:
-                    if operation == "doctor":
-                        with chroma_errors():
-                            heartbeat = connect(args["chroma_host"], args["chroma_port"]).heartbeat()
-                        print(f"Chroma heartbeat: {heartbeat}.")
-                        status = ollama.doctor()
-                        print(f"Ollama {status['version']} is ready.")
-                        for name, digest in status["models"].items():
-                            print(f"{name}: {digest}")
-                    elif operation == "index":
-                        def progress(done, total):
-                            print(f"Indexed or reused {done}/{total} chunks.", file=sys.stderr, flush=True)
+            return 0
 
-                        status = build_index(ollama=ollama, progress=progress, **args)
-                        print(f"Indexed {status['chunk_count']} {status['kind']} chunks; {status['reused']} reused; {status['embedding_requests']} embedding requests.")
-                        print(f"Corpus fingerprint: {status['corpus_fingerprint']}")
-                    elif operation == "evaluate":
-                        cases = load_cases(args.pop("cases"))
-                        case_ids = set(args.pop("case_ids"))
-                        domain = args.pop("domain")
-                        if not case_ids <= {case["id"] for case in cases}:
-                            raise ValueError("Unknown benchmark case ID; see the cases file")
-                        cases = [case for case in cases if (not case_ids or case["id"] in case_ids)
-                                 and (domain is None or case["domain"] == domain)]
-                        if not cases:
-                            raise ValueError("No benchmark cases match those filters")
-                        def progress(number, total, case_id):
-                            print(f"Evaluating {number}/{total} {case_id}", file=sys.stderr, flush=True)
+        pack_arg = args.pop("pack", None)
+        pack = load_pack(pack_arg) if operation in {"search", "ask", "serve", "evaluate"} else None
+        ollama, embedder, chat_client, chat_model = _make_clients(args)
+        try:
+            if operation == "doctor":
+                with chroma_errors():
+                    heartbeat = connect(args["chroma_host"], args["chroma_port"]).heartbeat()
+                print(f"Chroma heartbeat: {heartbeat}.")
+                status = ollama.doctor()
+                print(f"Ollama {status['version']} is ready.")
+                for name, digest in status["models"].items():
+                    print(f"{name}: {digest}")
+            elif operation == "index":
 
-                        report = evaluate(cases, ollama=ollama, chat=chat_client, progress=progress, **args)
-                        print(json.dumps(report, ensure_ascii=False, indent=2))
-                    elif operation == "serve":
-                        if chat_client is None and chat_model not in ollama.models():
-                            raise ValueError("Chat model is missing or remote; use a local tag from ollama list or set --chat-url")
-                        host = args.pop("host")
-                        port = args.pop("port")
-                        args.pop("split_query", None)
-                        serve(host, port, {**args, "ollama": ollama, "chat": chat_client})
-                    elif operation == "ask":
-                        if chat_client is None and chat_model not in ollama.models():
-                            raise ValueError("Chat model is missing or remote; use a local tag from ollama list or set --chat-url")
-                        status = ask(ollama=ollama, chat=chat_client,
-                                     on_text=lambda text: print(text, end="", flush=True), **args)
-                        print_answer_details(status)
-                        if status["error"]:
-                            raise RuntimeError(status["error"])
-                    else:
-                        status = search(ollama=ollama, **args)
-                        for number, result in enumerate(status["results"], 1):
-                            pages = (f"pages {result['page_start']}-{result['page_end']} "
-                                     if result["kind"] == "manual" else "")
-                            cosine = f"{result['vector_score']:.6f}" if result['vector_score'] is not None else "n/a"
-                            print(f"[{number}] {result['kind']} {result['path']}:{result['line_start']}-{result['line_end']} "
-                                  f"{pages}score={result['score']:.6f} cosine={cosine} id={result['id']}")
-                            if result.get("scope"):
-                                print("    " + " | ".join(filter(None, (result.get("section"), result["scope"]))))
-                            print(result["text"])
-                            print()
-                        if status.get("uncovered_topics"):
-                            print("Teme bez ciljanog dokaza: " + " | ".join(status["uncovered_topics"]))
-                        print(f"Retrieved {len(status['results'])} passages in {status['elapsed_seconds']:.3f}s.")
-                finally:
-                    if chat_client is not None:
-                        chat_client.client.close()
+                def progress(done, total):
+                    print(f"Indexed or reused {done}/{total} chunks.", file=sys.stderr, flush=True)
+
+                status = build_index(ollama=embedder, progress=progress, **args)
+                print(
+                    f"Indexed {status['chunk_count']} {status['kind']} chunks; "
+                    f"{status['reused']} reused; {status['embedding_requests']} embedding requests."
+                )
+                print(f"Corpus fingerprint: {status['corpus_fingerprint']}")
+            elif operation == "evaluate":
+                cases = load_cases(args.pop("cases"))
+                case_ids = set(args.pop("case_ids"))
+                domain = args.pop("domain")
+                if not case_ids <= {case["id"] for case in cases}:
+                    raise ValueError("Unknown benchmark case ID; see the cases file")
+                cases = [
+                    case
+                    for case in cases
+                    if (not case_ids or case["id"] in case_ids) and (domain is None or case["domain"] == domain)
+                ]
+                if not cases:
+                    raise ValueError("No benchmark cases match those filters")
+
+                def progress(number, total, case_id):
+                    print(f"Evaluating {number}/{total} {case_id}", file=sys.stderr, flush=True)
+
+                report = evaluate(cases, ollama=embedder, chat=chat_client, progress=progress, pack=pack, **args)
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            elif operation == "serve":
+                if chat_client is None and chat_model not in ollama.models():
+                    raise ValueError(
+                        "Chat model is missing or remote; use a local tag from ollama list or set --chat-url"
+                    )
+                host = args.pop("host")
+                port = args.pop("port")
+                serve(host, port, {**args, "ollama": embedder, "chat": chat_client, "pack": pack})
+            elif operation == "ask":
+                if chat_client is None and chat_model not in ollama.models():
+                    raise ValueError(
+                        "Chat model is missing or remote; use a local tag from ollama list or set --chat-url"
+                    )
+                status = ask(
+                    ollama=embedder,
+                    chat=chat_client,
+                    pack=pack,
+                    on_text=lambda text: print(text, end="", flush=True),
+                    **args,
+                )
+                print_answer_details(status)
+                if status["error"]:
+                    raise RuntimeError(status["error"])
+            else:
+                status = search(ollama=embedder, pack=pack, **args)
+                for number, result in enumerate(status["results"], 1):
+                    pages = f"pages {result['page_start']}-{result['page_end']} " if result["kind"] == "manual" else ""
+                    cosine = f"{result['vector_score']:.6f}" if result["vector_score"] is not None else "n/a"
+                    print(
+                        f"[{number}] {result['kind']} {result['path']}:{result['line_start']}-{result['line_end']} "
+                        f"{pages}score={result['score']:.6f} cosine={cosine} id={result['id']}"
+                    )
+                    if result.get("scope"):
+                        print("    " + " | ".join(filter(None, (result.get("section"), result["scope"]))))
+                    print(result["text"])
+                    print()
+                if status.get("uncovered_topics"):
+                    print("Teme bez ciljanog dokaza: " + " | ".join(status["uncovered_topics"]))
+                print(f"Retrieved {len(status['results'])} passages in {status['elapsed_seconds']:.3f}s.")
+        finally:
+            ollama.client.close()
+            if embedder is not ollama:
+                embedder.client.close()
+            if chat_client is not None:
+                chat_client.client.close()
     except (OSError, ValueError, RuntimeError):
-        # Known diagnostics never echo server bodies, credentials, or file text.
         error = sys.exc_info()[1]
-        if isinstance(error, (ValueError, RuntimeError)):
+        if isinstance(error, ValueError | RuntimeError):
             print(f"{operation} failed: {error}", file=sys.stderr)
         else:
             print(f"{operation} failed: a local file operation failed; check input/output permissions", file=sys.stderr)

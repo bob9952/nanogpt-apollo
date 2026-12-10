@@ -52,25 +52,39 @@ def load_bundle(directory):
                 chunk = json.loads(line)
                 if not isinstance(chunk, dict):
                     raise ValueError
-                identity = [chunk["kind"], chunk["path"], chunk["source_hash"], chunk["paragraph_index"],
-                            chunk["passage_start"], chunk["passage_end"], chunk["embedding_text"]]
+                identity = [
+                    chunk["kind"],
+                    chunk["path"],
+                    chunk["source_hash"],
+                    chunk["paragraph_index"],
+                    chunk["passage_start"],
+                    chunk["passage_end"],
+                    chunk["embedding_text"],
+                ]
                 expected_id = sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8"))
-                if (chunk["id"] != expected_id or chunk["id"] in ids
-                        or chunk["kind"] not in {"manual", "source"}
-                        or not isinstance(chunk["path"], str) or not chunk["path"]
-                        or not isinstance(chunk["text"], str) or not chunk["text"]
-                        or chunk["sha256"] != sha256(chunk["text"].encode("utf-8"))
-                        or chunk["embedding_text"] != embedding_text(chunk["text"], chunk["embedding_section"])
-                        or not 1 <= chunk["line_start"] <= chunk["line_end"]
-                        or (chunk["kind"] == "manual"
-                            and not 1 <= chunk["page_start"] <= chunk["page_end"])
-                        or (chunk["kind"] == "source"
-                            and (chunk["page_start"] is not None or chunk["page_end"] is not None))):
+                if (
+                    chunk["id"] != expected_id
+                    or chunk["id"] in ids
+                    or chunk["kind"] not in {"manual", "source"}
+                    or not isinstance(chunk["path"], str)
+                    or not chunk["path"]
+                    or not isinstance(chunk["text"], str)
+                    or not chunk["text"]
+                    or chunk["sha256"] != sha256(chunk["text"].encode("utf-8"))
+                    or chunk["embedding_text"] != embedding_text(chunk["text"], chunk["embedding_section"])
+                    or not 1 <= chunk["line_start"] <= chunk["line_end"]
+                    or (chunk["kind"] == "manual" and not 1 <= chunk["page_start"] <= chunk["page_end"])
+                    or (
+                        chunk["kind"] == "source" and (chunk["page_start"] is not None or chunk["page_end"] is not None)
+                    )
+                ):
                     raise ValueError
                 ids.add(chunk["id"])
                 chunks.append(chunk)
         if not chunks or len(chunks) != manifest.get("chunk_count"):
             raise ValueError
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
-        raise ValueError("Corpus bundle is missing, corrupt, or incompatible; prepare or copy a complete schema-1 bundle") from None
+        raise ValueError(
+            "Corpus bundle is missing, corrupt, or incompatible; prepare or copy a complete schema-1 bundle"
+        ) from None
     return manifest, chunks

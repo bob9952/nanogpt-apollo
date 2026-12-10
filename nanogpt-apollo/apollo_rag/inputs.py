@@ -1,48 +1,109 @@
 """Conservative source selection and content screening before corpus output."""
 
-from collections import Counter
-from dataclasses import dataclass
 import hashlib
 import os
-from pathlib import Path
 import re
 import stat
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
 
-EXTENSIONS = frozenset({
-    ".sql", ".pks", ".pkb", ".pls", ".prc", ".fnc", ".trg", ".py",
-    ".js", ".ts", ".html", ".htm", ".css", ".less", ".xml", ".json", ".md", ".txt",
-})
-SKIP_DIRS = frozenset({
-    ".svn", ".git", ".codegraph", ".cache", ".codex", ".agents", ".aws", ".cursor",
-    "awesome-codex-subagents",
-    "node_modules", "vendor", "webix", "webix_pro", "webix_debug", "bower_components",
-    "codebase_7_2_7",
-    "venv", ".venv", "__pycache__", "dist", "build", "coverage", "logs",
-    "evidence", "evidence_dumps", "screenshots", "models", "tokenizers", "indexes",
-})
+from .text import LOREM_PATTERN
+
+EXTENSIONS = frozenset(
+    {
+        ".sql",
+        ".pks",
+        ".pkb",
+        ".pls",
+        ".prc",
+        ".fnc",
+        ".trg",
+        ".py",
+        ".js",
+        ".ts",
+        ".html",
+        ".htm",
+        ".css",
+        ".less",
+        ".xml",
+        ".json",
+        ".md",
+        ".txt",
+    }
+)
+SKIP_DIRS = frozenset(
+    {
+        ".svn",
+        ".git",
+        ".codegraph",
+        ".cache",
+        ".codex",
+        ".agents",
+        ".aws",
+        ".cursor",
+        "awesome-codex-subagents",
+        "node_modules",
+        "vendor",
+        "webix",
+        "webix_pro",
+        "webix_debug",
+        "bower_components",
+        "codebase_7_2_7",
+        "venv",
+        ".venv",
+        "__pycache__",
+        "dist",
+        "build",
+        "coverage",
+        "logs",
+        "evidence",
+        "evidence_dumps",
+        "screenshots",
+        "models",
+        "tokenizers",
+        "indexes",
+    }
+)
 VERSIONED_WEBIX_DIR = re.compile(r"webix[-_]\d+(?:[._-]\d+)*(?:[-_](?:pro|debug))?", re.I)
-CODE_EXTENSIONS = frozenset({
-    ".sql", ".pks", ".pkb", ".pls", ".prc", ".fnc", ".trg", ".py", ".js", ".ts",
-})
+CODE_EXTENSIONS = frozenset(
+    {
+        ".sql",
+        ".pks",
+        ".pkb",
+        ".pls",
+        ".prc",
+        ".fnc",
+        ".trg",
+        ".py",
+        ".js",
+        ".ts",
+    }
+)
 STRICT_CREDENTIAL_NAME = re.compile(
-    r"(^|[._-])(credentials?|secrets?|dbconfig|passwords?)([._-]|$)", re.I,
+    r"(^|[._-])(credentials?|secrets?|dbconfig|passwords?)([._-]|$)",
+    re.I,
 )
 CONFIG_NAME = re.compile(
     r"(^|[._-])(config(?:uration)?|settings|credentials?|secrets?|connections?|"
-    r"dbconfig|database|passwords?|tokens?)([._-]|$)", re.I,
+    r"dbconfig|database|passwords?|tokens?)([._-]|$)",
+    re.I,
 )
 GENERATED_NAME = re.compile(
-    r"(^|[._-])(inventory|dataset|dump|evidence|snapshot|report|har|trace)([._-]|$)", re.I,
+    r"(^|[._-])(inventory|dataset|dump|evidence|snapshot|report|har|trace)([._-]|$)",
+    re.I,
 )
 SECRET_ASSIGNMENT = re.compile(
     r"[\"']?(?:password|passwd|pwd|secret|client_secret|api[_-]?key|access[_-]?token|"
     r"auth[_-]?token|authorization|connection[_-]?string)[\"']?\s*(?::=|:|=)\s*"
-    r"(?P<value>[^\r\n,;}]+)", re.I,
+    r"(?P<value>[^\r\n,;}]+)",
+    re.I,
 )
 XML_SECRET = re.compile(
     r"<(?P<tag>(?:[\w.-]+:)?(?:password|passwd|pwd|secret|client[_-]?secret|"
     r"api[_-]?key|access[_-]?token|auth[_-]?token|authorization|connection[_-]?string))"
-    r"\b[^>]*>(?P<value>.*?)</(?P=tag)\s*>", re.I | re.S,
+    r"\b[^>]*>(?P<value>.*?)</(?P=tag)\s*>",
+    re.I | re.S,
 )
 SECRET_PATTERNS = (
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
@@ -53,7 +114,8 @@ SECRET_PATTERNS = (
     re.compile(
         r"\b(?:(?:create|alter)\s+user\s+|"
         r"(?:create|alter)\s+(?:public\s+)?database\s+link\s+(?:\"[^\"]+\"|[\w$#.]+)\s+connect\s+to\s+)"
-        r"(?:\"[^\"]+\"|[\w$#]+)\s+identified\s+by\s+[\"']?[^\s;\"']{3,}", re.I,
+        r"(?:\"[^\"]+\"|[\w$#]+)\s+identified\s+by\s+[\"']?[^\s;\"']{3,}",
+        re.I,
     ),
     re.compile(r"\bconnect\s+[^\s/]+/[^\s@]+@[^\s;]+", re.I),
 )
@@ -75,9 +137,7 @@ def sha256(data: bytes) -> str:
 
 def linked(path: Path) -> bool:
     info = path.lstat()
-    return path.is_symlink() or bool(
-        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    )
+    return path.is_symlink() or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def secret_bearing(text: str) -> bool:
@@ -89,8 +149,9 @@ def secret_bearing(text: str) -> bool:
         # placeholder. Only complete environment references and this explicit
         # implementation marker are safe nonempty XML credential values.
         if value and not re.fullmatch(
-            r"(?:\$\{[A-Z_][A-Z0-9_]*\}|\$[A-Z_][A-Z0-9_]*|"
-            r"TODO: load from env or secrets vault)", value, re.I,
+            r"(?:\$\{[A-Z_][A-Z0-9_]*\}|\$[A-Z_][A-Z0-9_]*|" r"TODO: load from env or secrets vault)",
+            value,
+            re.I,
         ):
             return True
     values = [match.group("value") for match in SECRET_ASSIGNMENT.finditer(text)]
@@ -102,14 +163,19 @@ def secret_bearing(text: str) -> bool:
         cleaned = value.strip("\"' \t")
         if not cleaned:
             continue
-        if re.match(r"^(?:<[^>]+>|\$\{|\$[A-Z_]|:[A-Za-z_]|\?|None\b|null\b|"
-                    r"os\.(?:environ|getenv)|process\.env|(?:getenv|env)\s*\(|"
-                    r"(?:your[_ -]|example|placeholder|changeme|redacted|TODO))", cleaned, re.I):
+        if re.match(
+            r"^(?:<[^>]+>|\$\{|\$[A-Z_]|:[A-Za-z_]|\?|None\b|null\b|"
+            r"os\.(?:environ|getenv)|process\.env|(?:getenv|env)\s*\(|"
+            r"(?:your[_ -]|example|placeholder|changeme|redacted|TODO))",
+            cleaned,
+            re.I,
+        ):
             continue
         if not quoted and re.match(
             r"^(?:true\b|false\b|varchar2?\b|text\b|char(?:acter)?\b|numeric\b|int(?:eger)?\b|jsonb?\b|"
             r"[A-Za-z_][\w.$]*\s*\(|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?:\s|$))",
-            cleaned, re.I,
+            cleaned,
+            re.I,
         ):
             continue
         # Treat quoted literals and unquoted credential-like assignments as unsafe.
@@ -153,7 +219,7 @@ def read_document(path: Path, kind: str, relative: str, max_bytes: int):
     text = None
     used_encoding = None
     # Manuals are explicitly UTF-8. Legacy source can contain CP1250 comments.
-    for encoding in (("utf-8-sig",) if kind == "manual" else ("utf-8-sig", "cp1250")):
+    for encoding in ("utf-8-sig",) if kind == "manual" else ("utf-8-sig", "cp1250"):
         try:
             text = raw.decode(encoding)
             used_encoding = encoding
@@ -171,8 +237,7 @@ def read_document(path: Path, kind: str, relative: str, max_bytes: int):
     return SourceDocument(kind, relative, str(path.resolve()), sha256(raw), used_encoding, text), None
 
 
-def collect_inputs(manuals, source_root, max_file_bytes=2 * 1024 * 1024,
-                   max_total_bytes=64 * 1024 * 1024):
+def collect_inputs(manuals, source_root, max_file_bytes=2 * 1024 * 1024, max_total_bytes=64 * 1024 * 1024):
     documents, exclusions = [], []
     total = 0
 
@@ -190,6 +255,7 @@ def collect_inputs(manuals, source_root, max_file_bytes=2 * 1024 * 1024,
     for manual in sorted(manuals, key=lambda path: path.name):
         take(manual, "manual", manual.name)
     if source_root is not None:
+
         def walk_error(_error):
             raise ValueError("A source directory could not be read; check local permissions") from None
 
@@ -264,12 +330,13 @@ def clean_manual(lines):
         signatures.update({sig for line in edges if (sig := _edge_signature(line.text)) and not sig.isdecimal()})
     min_exact = max(3, len(pages) // 4) if len(pages) >= 6 else max(3, (len(pages) * 3 + 4) // 5)
     repeated = {
-        value for value, count in candidates.items()
-        if len(pages) >= 3 and count >= min_exact and not value.isdecimal()
+        value for value, count in candidates.items() if len(pages) >= 3 and count >= min_exact and not value.isdecimal()
     }
     repeated_sigs = {
-        sig for sig, count in signatures.items()
-        if len(pages) >= 3 and not sig.isdecimal()
+        sig
+        for sig, count in signatures.items()
+        if len(pages) >= 3
+        and not sig.isdecimal()
         and count >= (3 if ("#NUM#" in sig or "#PAGE#" in sig) else min_exact)
     }
     toc_cutoff = max(5, len(pages) // 10)
@@ -282,10 +349,14 @@ def clean_manual(lines):
         page_number = re.fullmatch(r"(?:(page|strana)\s*)?(\d+)(?:\s+(of|/)\s+\d+)?", text, re.I)
         if at_edge and (text in repeated or _edge_signature(text) in repeated_sigs):
             reason = "repeated-header-footer"
-        elif page_number and at_edge and (
-            page_number.group(1) or page_number.group(3)
-            or (len(pages) > 1 and line in page_lines[-2:]
-                and int(page_number.group(2)) == line.page)
+        elif (
+            page_number
+            and at_edge
+            and (
+                page_number.group(1)
+                or page_number.group(3)
+                or (len(pages) > 1 and line in page_lines[-2:] and int(page_number.group(2)) == line.page)
+            )
         ):
             reason = "standalone-page-number"
         elif re.search(r"\.{4,}\s*\d+\s*$", text) or (
@@ -294,15 +365,10 @@ def clean_manual(lines):
             reason = "table-of-contents-entry"
         elif text.casefold() in {"table of contents", "contents", "sadržaj", "sadrzaj"}:
             reason = "table-of-contents-heading"
-        elif re.search(
-            r"\b(?:lorem\s+ipsum|dolor\s+sit\s+amet|consectetur\s+adipiscing|"
-            r"sed\s+do\s+eiusmod|tempor\s+incididunt|ut\s+labore\s+et\s+dolore)\b",
-            text, re.I,
-        ):
+        elif LOREM_PATTERN.search(text):
             reason = "placeholder-lorem-ipsum"
         if reason:
-            removed.append({"line_start": line.number, "line_end": line.number,
-                            "page": line.page, "reason": reason})
+            removed.append({"line_start": line.number, "line_end": line.number, "page": line.page, "reason": reason})
             # Removed lines still separate paragraphs unless paragraphs() bridges a list.
             cleaned.append(Line("", line.number, line.page, line.column_start))
         else:

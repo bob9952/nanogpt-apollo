@@ -21,8 +21,7 @@ LIST_MARKER = re.compile(
     r")"
 )
 LEGAL_HEADING = re.compile(
-    r"^(?:(?:Član|Clan|Glava|Odeljak|Poglavlje)\s+(?:\d+|[IVXLCDM]+)\b|"
-    r"Klasa\s+\d+\s*[:\-–—])",
+    r"^(?:(?:Član|Clan|Glava|Odeljak|Poglavlje)\s+(?:\d+|[IVXLCDM]+)\b|" r"Klasa\s+\d+\s*[:\-–—])",
     re.I,
 )
 SQL_HEADING = re.compile(
@@ -53,20 +52,30 @@ def heading(text: str) -> bool:
         return True
     if LIST_MARKER.match(stripped):
         return False
-    if (4 <= len(stripped) <= 120 and stripped.isupper()
-            and any(char.isalpha() for char in stripped)
-            and not stripped.endswith(".")):
+    if (
+        4 <= len(stripped) <= 120
+        and stripped.isupper()
+        and any(char.isalpha() for char in stripped)
+        and not stripped.endswith(".")
+    ):
         return True
     if dotted := DOTTED_HEADING.match(stripped):
         chapter, title = int(dotted.group(1)), dotted.group(2).strip()
-        return (1 <= chapter <= 20 and len(stripped) <= 120
-                and not title.endswith((".", ",", ";", ":", "?", "!"))
-                and not SENTENCE_BREAK.search(title))
+        return (
+            1 <= chapter <= 20
+            and len(stripped) <= 120
+            and not title.endswith((".", ",", ";", ":", "?", "!"))
+            and not SENTENCE_BREAK.search(title)
+        )
     if chapter_match := CHAPTER_HEADING.match(stripped):
         chapter, title = int(chapter_match.group(1)), chapter_match.group(2).strip()
-        return (1 <= chapter <= 20 and len(stripped) <= 75 and len(title.split()) <= 8
-                and not title.endswith((".", ",", ";", ":", "?", "!"))
-                and ". " not in title)
+        return (
+            1 <= chapter <= 20
+            and len(stripped) <= 75
+            and len(title.split()) <= 8
+            and not title.endswith((".", ",", ";", ":", "?", "!"))
+            and ". " not in title
+        )
     return False
 
 
@@ -86,8 +95,7 @@ def paragraphs(document):
             upcoming = lines[idx]
 
     def pending_only_headings():
-        return (document.kind == "manual" and bool(pending)
-                and all(heading(item.text) for item in pending))
+        return document.kind == "manual" and bool(pending) and all(heading(item.text) for item in pending)
 
     def pending_char_count():
         return sum(len(item.text.strip()) + 1 for item in pending)
@@ -99,14 +107,13 @@ def paragraphs(document):
             return False
         next_text = next_line.text.strip()
         # A true multi-level, legal, or markdown heading always starts a new section.
-        if (heading(next_text) and not CHAPTER_HEADING.match(next_text)):
+        if heading(next_text) and not CHAPTER_HEADING.match(next_text):
             return False
         last_text = pending[-1].text.strip()
         if last_text.endswith(":"):
             return True
-        in_structured_list = (
-            any(item.text.strip().endswith(":") for item in pending)
-            or any(list_item(item.text) for item in pending)
+        in_structured_list = any(item.text.strip().endswith(":") for item in pending) or any(
+            list_item(item.text) for item in pending
         )
         return in_structured_list and (list_item(next_text) or bool(CHAPTER_HEADING.match(next_text)))
 
@@ -121,12 +128,17 @@ def paragraphs(document):
                 text += " " if document.kind == "manual" else "\n"
             start = len(text)
             text += part
-            spans.append({
-                "text_start": start, "text_end": len(text),
-                "line_start": line.number, "line_end": line.number,
-                "column_start": column_start, "column_end": column_start + len(part),
-                "page": line.page,
-            })
+            spans.append(
+                {
+                    "text_start": start,
+                    "text_end": len(text),
+                    "line_start": line.number,
+                    "line_end": line.number,
+                    "column_start": column_start,
+                    "column_end": column_start + len(part),
+                    "page": line.page,
+                }
+            )
         result.append((text, spans, section))
         pending.clear()
 
@@ -139,8 +151,7 @@ def paragraphs(document):
             if not pending_heading and not keep_list_together(upcoming_line):
                 flush()
             continue
-        if (pending and line.page != pending[-1].page
-                and not pending_heading and not keep_list_together(line)):
+        if pending and line.page != pending[-1].page and not pending_heading and not keep_list_together(line):
             flush()
         is_heading = heading(line.text)
         if is_heading and CHAPTER_HEADING.match(line.text.strip()) and keep_list_together(line):
@@ -163,7 +174,7 @@ def safe_section(section, tokenizer, max_tokens):
         return None
     # Reserve at least half the budget for body text, measured by the real tokenizer.
     while section and tokenizer.count(embedding_text("", section)) > max_tokens // 2:
-        section = section[:len(section) // 2]
+        section = section[: len(section) // 2]
     return section or None
 
 
@@ -210,11 +221,15 @@ def clipped_spans(spans, start, end):
         left, right = max(start, span["text_start"]), min(end, span["text_end"])
         if left >= right:
             continue
-        result.append({
-            **span, "text_start": left - start, "text_end": right - start,
-            "column_start": span["column_start"] + left - span["text_start"],
-            "column_end": span["column_start"] + right - span["text_start"],
-        })
+        result.append(
+            {
+                **span,
+                "text_start": left - start,
+                "text_end": right - start,
+                "column_start": span["column_start"] + left - span["text_start"],
+                "column_end": span["column_start"] + right - span["text_start"],
+            }
+        )
     return result
 
 
@@ -233,18 +248,26 @@ def document_chunks(document, tokenizer, svn, max_tokens=384, overlap_tokens=32)
             if count > max_tokens:
                 raise ValueError("Tokenizer produced a passage over the configured token limit")
             chunk = {
-                "kind": document.kind, "path": document.path,
+                "kind": document.kind,
+                "path": document.path,
                 "source_hash": document.source_hash,
                 "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
-                "line_start": mapped[0]["line_start"], "line_end": mapped[-1]["line_end"],
-                "page_start": mapped[0]["page"], "page_end": mapped[-1]["page"],
-                "section": original_section, "embedding_section": section,
-                "paragraph_index": paragraph_index, "passage_start": start, "passage_end": end,
-                "text": body, "embedding_text": embedding, "token_count": count,
-                "spans": mapped, "svn": svn,
+                "line_start": mapped[0]["line_start"],
+                "line_end": mapped[-1]["line_end"],
+                "page_start": mapped[0]["page"],
+                "page_end": mapped[-1]["page"],
+                "section": original_section,
+                "embedding_section": section,
+                "paragraph_index": paragraph_index,
+                "passage_start": start,
+                "passage_end": end,
+                "text": body,
+                "embedding_text": embedding,
+                "token_count": count,
+                "spans": mapped,
+                "svn": svn,
             }
-            identity = [document.kind, document.path, document.source_hash,
-                        paragraph_index, start, end, embedding]
+            identity = [document.kind, document.path, document.source_hash, paragraph_index, start, end, embedding]
             chunk["id"] = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()
             chunks.append(chunk)
     return chunks, removed

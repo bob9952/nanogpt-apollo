@@ -1,7 +1,7 @@
-from http.server import ThreadingHTTPServer
 import json
-from types import SimpleNamespace
 import threading
+from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 
 import httpx
 
@@ -32,8 +32,16 @@ def test_web_ui_health_ask_and_feedback(tmp_path):
     def fake_ask(**kwargs):
         return {
             "text": "Koristite formu FCM012M001 [P1].",
-            "sources": [{"citation": "P1", "path": "cela dokumentacija.txt", "line_start": 4922,
-                         "line_end": 4930, "section": "7.2.1 FCM012M001", "text": "Zatvaranje stavki"}],
+            "sources": [
+                {
+                    "citation": "P1",
+                    "path": "cela dokumentacija.txt",
+                    "line_start": 4922,
+                    "line_end": 4930,
+                    "section": "7.2.1 FCM012M001",
+                    "text": "Zatvaranje stavki",
+                }
+            ],
             "warnings": [],
             "error": None,
             "retrieval_seconds": 1.25,
@@ -66,13 +74,16 @@ def test_web_ui_health_ask_and_feedback(tmp_path):
             bad = client.post("/api/feedback", json={"query": "x", "rating": "maybe"})
             assert bad.status_code == 400
 
-            ok = client.post("/api/feedback", json={
-                "query": "Kako zatvoriti stavku?",
-                "answer": body["answer"],
-                "rating": "up",
-                "note": "tačan odgovor",
-                "sources": body["sources"],
-            })
+            ok = client.post(
+                "/api/feedback",
+                json={
+                    "query": "Kako zatvoriti stavku?",
+                    "answer": body["answer"],
+                    "rating": "up",
+                    "note": "tačan odgovor",
+                    "sources": body["sources"],
+                },
+            )
             assert ok.status_code == 200
             lines = fb_log.read_text(encoding="utf-8").splitlines()
             assert len(lines) == 1

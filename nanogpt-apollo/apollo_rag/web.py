@@ -4,11 +4,11 @@ Designed to run on 127.0.0.1:8787 behind Apache2 reverse proxy (e.g. /apollo-ai/
 using strictly relative API paths (./api/ask, ./api/feedback, ./api/health).
 """
 
-from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import threading
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from .answers import ask
 
@@ -25,7 +25,7 @@ STATIC_FILES = {
 def append_feedback(log_path, record, lock):
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    entry = {"timestamp": datetime.now(timezone.utc).isoformat(), **record}
+    entry = {"timestamp": datetime.now(UTC).isoformat(), **record}
     line = json.dumps(entry, ensure_ascii=False) + "\n"
     with lock:
         with path.open("a", encoding="utf-8", newline="\n") as stream:
@@ -71,13 +71,16 @@ def make_handler(config, *, ask_fn=ask):
                 self.wfile.write(body)
                 return
             if path == "/api/health":
-                self.send_json(200, {
-                    "ok": True,
-                    "collection": config["collection"],
-                    "ranker": config["ranker"],
-                    "kind": config["kind"],
-                    "model": config["chat"].chat_model if config.get("chat") else config["ollama"].chat_model,
-                })
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "collection": config["collection"],
+                        "ranker": config["ranker"],
+                        "kind": config["kind"],
+                        "model": config["chat"].chat_model if config.get("chat") else config["ollama"].chat_model,
+                    },
+                )
                 return
             self.send_json(404, {"error": "Not found"})
 
@@ -106,6 +109,7 @@ def make_handler(config, *, ask_fn=ask):
                         top_k=config["top_k"],
                         chroma_host=config["chroma_host"],
                         chroma_port=config["chroma_port"],
+                        pack=config.get("pack"),
                     )
                 except Exception as error:
                     self.send_json(500, {"error": str(error)})
@@ -121,18 +125,21 @@ def make_handler(config, *, ask_fn=ask):
                     }
                     for s in status.get("sources", [])
                 ]
-                self.send_json(200, {
-                    "query": query,
-                    "answer": status.get("text", ""),
-                    "sources": sources,
-                    "warnings": status.get("warnings", []),
-                    "error": status.get("error"),
-                    "timings": {
-                        "retrieval_seconds": status.get("retrieval_seconds"),
-                        "first_token_seconds": status.get("first_token_seconds"),
-                        "total_seconds": status.get("total_seconds"),
+                self.send_json(
+                    200,
+                    {
+                        "query": query,
+                        "answer": status.get("text", ""),
+                        "sources": sources,
+                        "warnings": status.get("warnings", []),
+                        "error": status.get("error"),
+                        "timings": {
+                            "retrieval_seconds": status.get("retrieval_seconds"),
+                            "first_text_seconds": status.get("first_text_seconds"),
+                            "total_seconds": status.get("total_seconds"),
+                        },
                     },
-                })
+                )
                 return
 
             if path == "/api/feedback":
@@ -141,15 +148,19 @@ def make_handler(config, *, ask_fn=ask):
                 if not query or rating not in {"up", "down"}:
                     self.send_json(400, {"error": "Require non-empty query and rating ('up' or 'down')"})
                     return
-                append_feedback(config["feedback_log"], {
-                    "query": query,
-                    "answer": str(body.get("answer") or ""),
-                    "rating": rating,
-                    "note": str(body.get("note") or ""),
-                    "sources": body.get("sources") if isinstance(body.get("sources"), list) else [],
-                    "model": str(body.get("model") or ""),
-                    "collection": str(body.get("collection") or ""),
-                }, lock)
+                append_feedback(
+                    config["feedback_log"],
+                    {
+                        "query": query,
+                        "answer": str(body.get("answer") or ""),
+                        "rating": rating,
+                        "note": str(body.get("note") or ""),
+                        "sources": body.get("sources") if isinstance(body.get("sources"), list) else [],
+                        "model": str(body.get("model") or ""),
+                        "collection": str(body.get("collection") or ""),
+                    },
+                    lock,
+                )
                 self.send_json(200, {"ok": True})
                 return
 
@@ -160,8 +171,11 @@ def make_handler(config, *, ask_fn=ask):
 
 def serve(host, port, config, *, ask_fn=ask):
     server = ThreadingHTTPServer((host, port), make_handler(config, ask_fn=ask_fn))
-    print(f"Apollo RAG web UI listening on http://{host}:{port}/ "
-          f"(collection={config['collection']}, feedback={config['feedback_log']})", flush=True)
+    print(
+        f"Apollo RAG web UI listening on http://{host}:{port}/ "
+        f"(collection={config['collection']}, feedback={config['feedback_log']})",
+        flush=True,
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

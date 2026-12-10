@@ -12,10 +12,12 @@ dependencies = [
     "numpy==2.3.4",
     "httpx==0.28.1",
     "transformers==4.57.1",
+    "pydantic>=2.10,<3",
+    "pyyaml>=6.0,<7",
 ]
 
 [dependency-groups]
-dev = ["pytest==8.4.2"]
+dev = ["pytest==8.4.2", "ruff==0.8.6"]
 
 [project.scripts]
 apollo-rag = "apollo_rag.cli:main"
@@ -29,3 +31,15 @@ apollo_rag = ["static/*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["integration: requires the real E5 tokenizer cached locally"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["data", "docs", "knowledge", "artifacts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"

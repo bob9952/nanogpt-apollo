@@ -1,7 +1,7 @@
 """Load only tokenizer files; never load model weights or remote Python code."""
 
-from importlib.metadata import version
 import os
+from importlib.metadata import version
 from pathlib import Path
 
 MODEL_ID = "intfloat/multilingual-e5-small"
@@ -28,14 +28,23 @@ def load_tokenizer(cache_dir=DEFAULT_CACHE, revision="main", offline=False):
         from transformers import AutoTokenizer
 
         cache_dir = Path(cache_dir).resolve()
-        config = Path(hf_hub_download(
-            MODEL_ID, "tokenizer_config.json", revision=revision,
-            cache_dir=str(cache_dir), local_files_only=offline,
-        ))
+        config = Path(
+            hf_hub_download(
+                MODEL_ID,
+                "tokenizer_config.json",
+                revision=revision,
+                cache_dir=str(cache_dir),
+                local_files_only=offline,
+            )
+        )
         resolved_revision = config.parent.name
         tokenizer = AutoTokenizer.from_pretrained(
-            MODEL_ID, revision=resolved_revision, cache_dir=str(cache_dir),
-            local_files_only=offline, trust_remote_code=False, use_fast=True,
+            MODEL_ID,
+            revision=resolved_revision,
+            cache_dir=str(cache_dir),
+            local_files_only=offline,
+            trust_remote_code=False,
+            use_fast=True,
         )
         if not tokenizer.is_fast:
             raise ValueError("The E5 fast tokenizer is required")
@@ -47,8 +56,14 @@ def load_tokenizer(cache_dir=DEFAULT_CACHE, revision="main", offline=False):
             "to its Hugging Face cache. Use --offline only after caching it. "
             f"Failure type: {type(exc).__name__}."
         ) from None
-    return E5Tokenizer(tokenizer, {
-        "model": MODEL_ID, "requested_revision": revision,
-        "revision": resolved_revision, "transformers": version("transformers"),
-        "tokenizers": version("tokenizers"), "special_tokens_included": True,
-    })
+    return E5Tokenizer(
+        tokenizer,
+        {
+            "model": MODEL_ID,
+            "requested_revision": revision,
+            "revision": resolved_revision,
+            "transformers": version("transformers"),
+            "tokenizers": version("tokenizers"),
+            "special_tokens_included": True,
+        },
+    )

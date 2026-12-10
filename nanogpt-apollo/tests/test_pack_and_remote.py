@@ -1,0 +1,82 @@
+import json
+
+import httpx
+import numpy as np
+import pytest
+from pydantic import ValidationError
+
+from apollo_rag.pack import DomainPackConfig, empty_pack, load_pack
+from apollo_rag.remote import OpenAIEmbedder
+from apollo_rag.rerank import detect_domains, rubric_adjustment
+from apollo_rag.retrieval import lexical_terms
+
+
+def test_apollo_pack_loads_and_empty_pack_has_no_apollo_rules():
+    apollo = load_pack()
+    assert apollo.domain_id == "apollo-erp"
+    assert "insurance" in apollo.retrieval.niche_domains
+    assert "konto" in apollo.flat_word_aliases()
+    assert "insurance" in detect_domains("Storno polise osiguranja", apollo)
+
+    generic = load_pack("none")
+    assert generic.domain_id == "generic"
+    assert detect_domains("Storno polise osiguranja", generic) == set()
+    assert "konto" in lexical_terms("konto zaliha", generic)
+    assert "account" not in lexical_terms("konto zaliha", generic)
+
+
+def test_pack_rejects_unknown_keys(tmp_path):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("domain_id: bad\nunknown_field: 123\n", encoding="utf-8")
+    with pytest.raises(ValidationError):
+        load_pack(bad)
+
+
+def test_rubric_adjustment_uses_pack_penalties():
+    chunk = {"section": "Polise", "text": "Storno polise osiguranja"}
+    delta_apollo = rubric_adjustment(chunk, "Storno fakture", {"fakture"}, lambda t: lexical_terms(t), load_pack())
+    delta_generic = rubric_adjustment(
+        chunk, "Storno fakture", {"fakture"}, lambda t: lexical_terms(t, empty_pack()), empty_pack()
+    )
+    assert delta_apollo < 0
+    assert delta_generic == 0.0
+
+
+def test_openai_embedder_normalizes_and_retries_429(monkeypatch):
+    monkeypatch.setattr("apollo_rag.remote.time.sleep", lambda _: None)
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        assert request.url.path.endswith("/embeddings")
+        assert request.headers.get("authorization") == "Bearer test-key"
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "1"}, text="rate limited")
+        body = json.loads(request.content)
+        assert body["model"] == "gemini-embedding-001"
+        assert body["dimensions"] == 64
+        vec = [3.0, 4.0] + [0.0] * 62
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": vec}]})
+
+    transport = httpx.MockTransport(handler)
+    with OpenAIEmbedder(
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        embed_model="gemini-embedding-001",
+        dimension=64,
+        embed_prefix="none",
+        api_key="test-key",
+        transport=transport,
+    ) as embedder:
+        assert embedder.embedding_digest() == "remote:gemini-embedding-001:64"
+        vectors = embedder.embed(["hello"])
+        assert calls["n"] == 2
+        assert len(vectors) == 1
+        assert np.isclose(np.linalg.norm(vectors[0]), 1.0)
+        assert np.isclose(vectors[0][0], 0.6)
+        assert np.isclose(vectors[0][1], 0.8)
+
+
+def test_domain_pack_config_defaults():
+    cfg = DomainPackConfig()
+    assert cfg.domain_id == "generic"
+    assert cfg.prompts.system

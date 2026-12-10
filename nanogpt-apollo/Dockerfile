@@ -10,6 +10,7 @@ RUN python -m pip install --no-cache-dir uv==0.11.2
 
 COPY pyproject.toml uv.lock ./
 COPY apollo_rag/ ./apollo_rag/
+COPY packs/ ./packs/
 
 RUN uv sync --locked --no-dev --no-editable
 

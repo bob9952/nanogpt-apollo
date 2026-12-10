@@ -3,8 +3,7 @@
 from collections import Counter
 from math import log1p
 
-
-RANKERS = ("legacy", "dense", "bm25", "hybrid", "routed")
+RANKERS = ("dense", "hybrid", "routed")
 
 
 def reciprocal_rank_fusion(*rankings):
@@ -32,8 +31,9 @@ def bm25(documents, query_terms):
     scores = {}
     for identifier, counts in frequencies.items():
         length_weight = 1.2 * (0.25 + 0.75 * len(documents[identifier]) / average_length)
-        score = sum(weight * 2.2 * counts[term] / (counts[term] + length_weight)
-                    for term, weight in idf.items() if counts[term])
+        score = sum(
+            weight * 2.2 * counts[term] / (counts[term] + length_weight) for term, weight in idf.items() if counts[term]
+        )
         if score:
             scores[identifier] = score
     return scores
