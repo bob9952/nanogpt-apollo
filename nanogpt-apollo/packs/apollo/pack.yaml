@@ -155,6 +155,7 @@ retrieval:
       any_of: [deduction, premium]
 
   domain_mismatch_penalty: 0.012
+  source_without_code_penalty: 0.008
   lorem_penalty: 0.05
   section_term_bonus: 0.003
   max_section_bonus: 0.006

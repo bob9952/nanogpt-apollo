@@ -58,6 +58,7 @@ class RetrievalPackConfig(BaseModel):
     niche_domains: dict[str, str] = Field(default_factory=dict)
     domain_cooccurrence_rules: list[CooccurrenceRule] = Field(default_factory=list)
     domain_mismatch_penalty: float = 0.012
+    source_without_code_penalty: float = 0.008
     lorem_penalty: float = 0.05
     section_term_bonus: float = 0.003
     max_section_bonus: float = 0.006

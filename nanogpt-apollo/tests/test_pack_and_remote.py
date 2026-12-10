@@ -80,3 +80,32 @@ def test_domain_pack_config_defaults():
     cfg = DomainPackConfig()
     assert cfg.domain_id == "generic"
     assert cfg.prompts.system
+
+
+def test_source_without_code_penalty_prefers_manual_on_howto_queries():
+    apollo = load_pack()
+    src = {"kind": "source", "section": "Blok", "text": "CENTR_SRC prenos magacin"}
+    man = {"kind": "manual", "section": "Prenos", "text": "Prenos robe izmedju magacina I01"}
+    d_src_no_code = rubric_adjustment(
+        src, "Kako uraditi prenos robe?", {"prenos"}, lambda t: lexical_terms(t), apollo, query_has_code=False
+    )
+    d_src_with_code = rubric_adjustment(
+        src, "Polje CENTR_SRC na wx_cdc006m004p1", {"prenos"}, lambda t: lexical_terms(t), apollo, query_has_code=True
+    )
+    d_man = rubric_adjustment(
+        man, "Kako uraditi prenos robe?", {"prenos"}, lambda t: lexical_terms(t), apollo, query_has_code=False
+    )
+    assert d_src_no_code < d_src_with_code
+    assert d_man > d_src_no_code
+
+
+def test_near_duplicate_deduplicates_copied_manual_paragraphs():
+    from apollo_rag.retrieval import _is_near_duplicate
+    from apollo_rag.text import search_words
+
+    p1 = "Na bloku Stavke dokumenta unosi se konto partner i iznos uplate kupca za vise faktura."
+    p2 = "Na bloku Stavke dokumenta unosi se konto partner i iznos uplate kupca za vise faktura!"
+    p3 = "Forma LIN003D001 prikazuje stanje artikala po magacinima i robnu karticu."
+    seen = [search_words(p1)]
+    assert _is_near_duplicate(p2, seen) is True
+    assert _is_near_duplicate(p3, seen) is False

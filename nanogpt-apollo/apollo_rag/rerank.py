@@ -20,6 +20,8 @@ def rubric_adjustment(
     query_terms: set[str],
     term_fn,
     pack: DomainPackConfig | None = None,
+    *,
+    query_has_code: bool = False,
 ) -> float:
     """Return a deterministic Stage-2 score delta for a single candidate chunk."""
     cfg = pack or load_pack()
@@ -31,6 +33,8 @@ def rubric_adjustment(
     chunk_domains = detect_domains(body, cfg)
     mismatches = chunk_domains - query_domains
     penalty = ret.domain_mismatch_penalty * len(mismatches)
+    if chunk.get("kind") == "source" and not query_has_code:
+        penalty += ret.source_without_code_penalty
 
     section_text = chunk.get("section") or ""
     section_terms = meaningful_terms(term_fn(section_text))
@@ -48,6 +52,7 @@ def rerank_scores(
     *,
     shortlist: int = 25,
     pack: DomainPackConfig | None = None,
+    query_has_code: bool = False,
 ) -> dict[str, float]:
     """Apply Stage-2 rubric adjustments to the top Stage-1 candidates."""
     if not scores:
@@ -59,5 +64,7 @@ def rerank_scores(
     for cid in top_ids:
         chunk = chunks.get(cid)
         if chunk is not None:
-            adjusted[cid] = adjusted[cid] + rubric_adjustment(chunk, query, query_terms, term_fn, pack=cfg)
+            adjusted[cid] = adjusted[cid] + rubric_adjustment(
+                chunk, query, query_terms, term_fn, pack=cfg, query_has_code=query_has_code
+            )
     return adjusted

@@ -176,6 +176,17 @@ def _shortlist_ids(scored, limit):
     return sorted(scored, key=lambda identifier: (-scored[identifier], identifier))[:limit]
 
 
+def _is_near_duplicate(text: str, seen_sets: list[set[str]], threshold: float = 0.85) -> bool:
+    tokens = search_words(text)
+    if len(tokens) < 8:
+        return False
+    for prev in seen_sets:
+        union = len(tokens | prev)
+        if union and (len(tokens & prev) / union) >= threshold:
+            return True
+    return False
+
+
 def routed_candidates(chunks, forms, topic, dense, lexical, limit, pack: DomainPackConfig | None = None):
     """Rank the supplied topic, using exact codes first with bounded filter relaxation."""
     cfg = pack or load_pack()
@@ -206,7 +217,7 @@ def routed_candidates(chunks, forms, topic, dense, lexical, limit, pack: DomainP
     def order(identifier):
         chunk = chunks[identifier]
         body = set(route_terms(chunk["text"], cfg))
-        delta = rubric_adjustment(chunk, topic, terms, term_fn, pack=cfg)
+        delta = rubric_adjustment(chunk, topic, terms, term_fn, pack=cfg, query_has_code=bool(codes))
         return (
             *(-count for count in exact.get(identifier, (0, 0))),
             -matching_facts(terms, body),
@@ -258,14 +269,21 @@ def routed_results(chunks, queries, vector_lists, *, top_k, pack: DomainPackConf
         remaining = sorted(fused, key=lambda key: (-fused[key], key))
     ordered = list(dict.fromkeys((*focuses, *remaining)))
     results = []
-    for identifier in ordered[:top_k]:
+    seen_texts = []
+    for identifier in ordered:
+        if len(results) >= top_k:
+            break
+        chunk = chunks[identifier]
+        if identifier not in focuses and _is_near_duplicate(chunk["text"], seen_texts):
+            continue
+        seen_texts.append(search_words(chunk["text"]))
         result = {
-            **chunks[identifier],
+            **chunk,
             "score": scores[identifier],
             "vector_score": max(
                 (vectors[identifier] for vectors in vector_lists if identifier in vectors), default=None
             ),
-            "scope": passage_scope(chunks[identifier], cfg),
+            "scope": passage_scope(chunk, cfg),
         }
         if identifier in focuses:
             result["search_focus"] = focuses[identifier]
@@ -414,15 +432,23 @@ def search(
                     lambda t: route_terms(t, cfg),
                     shortlist=shortlist,
                     pack=cfg,
+                    query_has_code=bool(form_codes(query, cfg)),
                 )
                 for identifier, matches in exact.items():
                     if matches:
                         scores.setdefault(identifier, 0.0)
             ranked = sorted(scores, key=lambda identifier: (-exact.get(identifier, 0), -scores[identifier], identifier))
-            for identifier in ranked[:top_k]:
+            seen_texts = []
+            for identifier in ranked:
+                if len(results) >= top_k:
+                    break
+                chunk = selected[identifier]
+                if _is_near_duplicate(chunk["text"], seen_texts):
+                    continue
+                seen_texts.append(search_words(chunk["text"]))
                 results.append(
                     {
-                        **selected[identifier],
+                        **chunk,
                         "score": scores.get(identifier, 0.0),
                         "vector_score": vector_scores.get(identifier),
                     }
