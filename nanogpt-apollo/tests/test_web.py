@@ -47,7 +47,11 @@ def test_web_ui_health_ask_and_feedback(tmp_path):
             home = client.get("/")
             assert home.status_code == 200
             assert "Apollo ERP Asistent" in home.text
-            assert "./api/ask" in home.text
+            assert "./app.js" in home.text
+            assert client.get("/style.css").status_code == 200
+            js = client.get("/app.js")
+            assert js.status_code == 200
+            assert "./api/ask" in js.text
 
             health = client.get("/api/health").json()
             assert health["ok"] is True
