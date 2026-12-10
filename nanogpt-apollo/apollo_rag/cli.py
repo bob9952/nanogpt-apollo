@@ -16,6 +16,7 @@ from .retrieval import search
 from .answers import ask, print_answer_details
 from .evaluation import evaluate, load_cases, sft_examples
 from .ranking import RANKERS
+from .web import serve
 
 
 def main(argv=None):
@@ -42,6 +43,7 @@ def main(argv=None):
         ("index", "embed a verified corpus into a resumable Chroma collection"),
         ("search", "show ranked passages and references; no generation"),
         ("ask", "retrieve evidence and stream a cited Serbian Latin answer"),
+        ("serve", "run the lightweight HTTP web UI and feedback API"),
         ("evaluate", "measure retrieval and optionally generate answers on local benchmark cases"),
     ):
         command = commands.add_parser(name, help=help_text)
@@ -55,9 +57,10 @@ def main(argv=None):
         command.add_argument("--embed-prefix", choices=EMBED_PREFIXES,
                              default=os.environ.get("APOLLO_EMBED_PREFIX", EMBED_PREFIX),
                              help="embedding prefix scheme: e5 ('passage: '/'query: ') or none (e.g. bge-m3)")
-        if name in {"doctor", "ask", "evaluate"}:
-            command.add_argument("--model", default=CHAT_MODEL, help="exact local Ollama chat model tag")
-        if name in {"ask", "evaluate"}:
+        if name in {"doctor", "ask", "serve", "evaluate"}:
+            command.add_argument("--model", default=os.environ.get("APOLLO_CHAT_MODEL", CHAT_MODEL),
+                                 help="chat model name (Ollama tag or remote OpenAI-compatible model)")
+        if name in {"ask", "serve", "evaluate"}:
             command.add_argument("--chat-url", default=os.environ.get("APOLLO_CHAT_URL", ""),
                                  help="optional OpenAI-compatible chat base URL (e.g. Gemini API or Modal vLLM); API key read from APOLLO_CHAT_API_KEY or GEMINI_API_KEY")
             command.add_argument("--num-ctx", type=int,
@@ -76,8 +79,13 @@ def main(argv=None):
             command.add_argument("--ranker", choices=RANKERS, default="legacy")
             command.add_argument("--split-query", action="store_true",
                                  help="prioritize evidence for stock-account and balance symptoms; requires hybrid")
-            command.add_argument("--top-k", type=int, default=10 if name == "evaluate" else 3)
-            if name == "evaluate":
+            command.add_argument("--top-k", type=int, default=10 if name == "evaluate" else (5 if name == "serve" else 3))
+            if name == "serve":
+                command.add_argument("--host", default=os.environ.get("APOLLO_WEB_HOST", "127.0.0.1"))
+                command.add_argument("--port", type=int, default=int(os.environ.get("APOLLO_WEB_PORT", "8787")))
+                command.add_argument("--feedback-log", type=Path,
+                                     default=Path(os.environ.get("APOLLO_FEEDBACK_LOG", "data/private/feedback.jsonl")))
+            elif name == "evaluate":
                 command.add_argument("--cases", type=Path, required=True)
                 command.add_argument("--case", dest="case_ids", action="append", default=[], help="case ID; repeat to select more")
                 command.add_argument("--domain", help="filter by the benchmark case domain")
@@ -151,6 +159,13 @@ def main(argv=None):
 
                         report = evaluate(cases, ollama=ollama, chat=chat_client, progress=progress, **args)
                         print(json.dumps(report, ensure_ascii=False, indent=2))
+                    elif operation == "serve":
+                        if chat_client is None and chat_model not in ollama.models():
+                            raise ValueError("Chat model is missing or remote; use a local tag from ollama list or set --chat-url")
+                        host = args.pop("host")
+                        port = args.pop("port")
+                        args.pop("split_query", None)
+                        serve(host, port, {**args, "ollama": ollama, "chat": chat_client})
                     elif operation == "ask":
                         if chat_client is None and chat_model not in ollama.models():
                             raise ValueError("Chat model is missing or remote; use a local tag from ollama list or set --chat-url")

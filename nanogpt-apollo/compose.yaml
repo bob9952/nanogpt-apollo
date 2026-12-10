@@ -34,5 +34,51 @@ services:
         bind:
           create_host_path: false
 
+  web:
+    build: .
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - chroma
+    environment:
+      OLLAMA_URL: ${OLLAMA_URL:-http://127.0.0.1:11434}
+      CHROMA_HOST: ${CHROMA_HOST:-127.0.0.1}
+      CHROMA_PORT: ${CHROMA_PORT:-8000}
+      APOLLO_EMBED_MODEL: ${APOLLO_EMBED_MODEL:-bge-m3:latest}
+      APOLLO_EMBED_DIM: ${APOLLO_EMBED_DIM:-1024}
+      APOLLO_EMBED_PREFIX: ${APOLLO_EMBED_PREFIX:-none}
+      APOLLO_NUM_CTX: ${APOLLO_NUM_CTX:-8192}
+      APOLLO_CHAT_URL: ${APOLLO_CHAT_URL:-}
+      APOLLO_CHAT_MODEL: ${APOLLO_CHAT_MODEL:-gemini-3.5-flash-lite}
+      APOLLO_CHAT_API_KEY: ${APOLLO_CHAT_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      APOLLO_WEB_HOST: ${APOLLO_WEB_HOST:-127.0.0.1}
+      APOLLO_WEB_PORT: ${APOLLO_WEB_PORT:-8787}
+      APOLLO_FEEDBACK_LOG: /feedback/feedback.jsonl
+      NO_PROXY: "*"
+      no_proxy: "*"
+    volumes:
+      - type: bind
+        source: ${APOLLO_CORPUS_DIR:-./data/private/corpus-v8-sw3}
+        target: /corpus
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./data/private:/feedback
+    command:
+      - serve
+      - --corpus
+      - /corpus
+      - --collection
+      - ${APOLLO_WEB_COLLECTION:-apollo-sw3-v8-bge-m3}
+      - --kind
+      - both
+      - --ranker
+      - routed
+      - --top-k
+      - "5"
+      - --num-predict
+      - "1024"
+
 volumes:
   chroma-data:
