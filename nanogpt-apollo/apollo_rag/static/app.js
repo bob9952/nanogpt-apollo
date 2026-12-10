@@ -3,6 +3,10 @@ const formEl = document.getElementById('askForm');
 const queryEl = document.getElementById('query');
 const sendBtn = document.getElementById('sendBtn');
 const historyEl = document.getElementById('history');
+const lookupPanel = document.getElementById('lookupPanel');
+const lookupForm = document.getElementById('lookupForm');
+const lookupInput = document.getElementById('lookupInput');
+const lookupResults = document.getElementById('lookupResults');
 let appMeta = {};
 
 fetch('./api/health')
@@ -10,6 +14,7 @@ fetch('./api/health')
   .then(d => {
     appMeta = d;
     statusEl.textContent = `${d.model} · ${d.collection} · ${d.ranker}`;
+    if (d.lookup_available) lookupPanel.hidden = false;
   })
   .catch(() => {
     statusEl.textContent = 'Veza sa serverom nije dostupna';
@@ -116,5 +121,36 @@ formEl.addEventListener('submit', async e => {
   } finally {
     sendBtn.disabled = false;
     sendBtn.textContent = 'Pitaj';
+  }
+});
+
+lookupForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  const q = lookupInput.value.trim();
+  if (!q) return;
+  lookupResults.innerHTML = '<div class="meta">Pretraga SQLite baze...</div>';
+  try {
+    const res = await fetch('./api/lookup?q=' + encodeURIComponent(q));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const parts = [];
+    if (data.menus && data.menus.length) {
+      parts.push(`<div class="lookup-group"><h3>Meniji (${data.menus.length})</h3>` +
+        data.menus.map(m => `<div class="lookup-row"><code>${esc(m.form)}</code> · <code>${esc(m.menu)}</code> (ver=${esc(m.ver)}, c1=${esc(m.code1)}, c2=${esc(m.code2)}): ${esc(m.path)} → <strong>${esc(m.title)}</strong></div>`).join('') +
+        '</div>');
+    }
+    if (data.fields && data.fields.length) {
+      parts.push(`<div class="lookup-group"><h3>SLC001 polja (${data.fields.length})</h3>` +
+        data.fields.map(f => `<div class="lookup-row"><code>${esc(f.frm)}.${esc(f.field)}</code> "${esc(f.value || f.ttip || '')}" ${f.item_type ? `(${esc(f.item_type)})` : ''} ${f.lov1 ? `lov=<code>${esc(f.lov1)}</code>` : ''} [ver=${esc(f.ver)}, ${esc(f.code1)}/${esc(f.code2)}]</div>`).join('') +
+        '</div>');
+    }
+    if (data.functions && data.functions.length) {
+      parts.push(`<div class="lookup-group"><h3>PL/pgSQL funkcije (${data.functions.length})</h3>` +
+        data.functions.map(fn => `<details class="lookup-row"><summary><code>${esc(fn.schema)}.${esc(fn.name)}</code> (${esc(fn.path)})</summary><pre class="sql-pre">${esc(fn.sql)}</pre></details>`).join('') +
+        '</div>');
+    }
+    lookupResults.innerHTML = parts.length ? parts.join('') : '<div class="meta">Nema rezultata u sw3_lookup.sqlite.</div>';
+  } catch (err) {
+    lookupResults.innerHTML = `<div class="err">Greška: ${esc(err.message)}</div>`;
   }
 });

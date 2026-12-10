@@ -11,6 +11,30 @@ from .retrieval import form_codes, lexical_terms, route_terms, search, topic_ter
 
 TEMPLATE_HEADROOM = 128
 FOCUS_EXCERPT_BYTES = 800
+REWRITE_SYSTEM = (
+    "Extract the core ERP support question from the user's message as a single concise search query "
+    "(max 25 words, same language). Strip greetings, names, signatures, dates, invoice numbers, and product lists. "
+    "Preserve exact form codes (e.g. FCM012M001, CDC006M004) and ERP terms. Output ONLY the rewritten query."
+)
+
+
+def should_rewrite_query(query: str) -> bool:
+    """Trigger LLM query normalization only for long or multi-line raw email/ticket inputs."""
+    return "\n" in query or len(query.strip()) > 160
+
+
+def rewrite_query(query: str, chat) -> str:
+    """Distill a noisy raw email into a crisp search query; falls back safely on any error."""
+    if chat is None or not should_rewrite_query(query):
+        return query
+    try:
+        chunks = [rec["response"] for rec in chat.generate(query, REWRITE_SYSTEM) if rec.get("response")]
+        rewritten = " ".join("".join(chunks).split()).strip(" \"'\n")
+        if 4 <= len(rewritten) <= 300:
+            return rewritten
+    except Exception:
+        pass
+    return query
 
 
 def answer_system(routed, pack: DomainPackConfig | None = None):
@@ -160,12 +184,13 @@ def ask(
 ):
     started = perf_counter()
     cfg = pack or load_pack()
+    search_query = rewrite_query(query, chat)
     options = {"top_k": top_k, "kind": kind, "ranker": ranker, "subqueries": subqueries, "pack": cfg}
     if chroma_host is not None:
         options["chroma_host"] = chroma_host
     if chroma_port is not None:
         options["chroma_port"] = chroma_port
-    retrieval = search(corpus, collection, query, ollama, **options)
+    retrieval = search(corpus, collection, search_query, ollama, **options)
     return answer_from_results(
         query,
         retrieval["results"],

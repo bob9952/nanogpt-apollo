@@ -93,3 +93,55 @@ def test_web_ui_health_ask_and_feedback(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_web_sw3_lookup_endpoint(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "sw3_lookup.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE resolved_menus (form TEXT, menu TEXT, ver TEXT, lang TEXT, code1 TEXT, code2 TEXT, title TEXT, path TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO resolved_menus VALUES ('FCM012M001', 'FCM012', 'TEKO', 'SER', '!', '!', 'Zatvaranje stavki', 'FINANSIJE')"
+        )
+        conn.execute(
+            "CREATE TABLE slc001 (frm TEXT, field TEXT, value TEXT, ttip TEXT, item_type TEXT, datatype TEXT, lov1 TEXT, ver TEXT, code1 TEXT, code2 TEXT, lang TEXT, attrib TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO slc001 VALUES ('wx_fcm012m001p1', 'KONTO', 'Konto:', '', 'TEXT ITEM', 'CHAR', '', 'BASE', '!', '!', 'SER', '')"
+        )
+        conn.execute("CREATE TABLE functions (form TEXT, schema TEXT, name TEXT, path TEXT, sql TEXT)")
+        conn.execute(
+            "INSERT INTO functions VALUES ('FCM012M001', 'p_wx_fcm012m001pf1', 'when_new_form_instance', 'p_wx_fcm012m001pf1/when_new_form_instance.sql', 'create function ...')"
+        )
+
+    config = {
+        "corpus": tmp_path,
+        "collection": "apollo-sw3-v9-bge-m3",
+        "kind": "both",
+        "ranker": "routed",
+        "top_k": 5,
+        "chroma_host": "127.0.0.1",
+        "chroma_port": 8000,
+        "ollama": SimpleNamespace(chat_model="qwen3.5:4b-q4_K_M"),
+        "chat": SimpleNamespace(chat_model="gemini-3.5-flash-lite"),
+        "feedback_log": tmp_path / "feedback.jsonl",
+        "lookup_db": db,
+    }
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(config, ask_fn=lambda **kw: {}))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        with httpx.Client(base_url=f"http://{host}:{port}", timeout=5, trust_env=False) as client:
+            assert client.get("/api/health").json()["lookup_available"] is True
+            data = client.get("/api/lookup", params={"q": "FCM012M001"}).json()
+            assert data["available"] is True
+            assert data["menus"][0]["title"] == "Zatvaranje stavki"
+            assert data["fields"][0]["field"] == "KONTO"
+            assert data["functions"][0]["name"] == "when_new_form_instance"
+    finally:
+        server.shutdown()
+        server.server_close()

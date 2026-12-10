@@ -109,3 +109,25 @@ def test_near_duplicate_deduplicates_copied_manual_paragraphs():
     seen = [search_words(p1)]
     assert _is_near_duplicate(p2, seen) is True
     assert _is_near_duplicate(p3, seen) is False
+
+
+def test_llm_query_rewriter_and_manual_stub_filter():
+    from apollo_rag.answers import rewrite_query, should_rewrite_query
+    from apollo_rag.retrieval import manual_heading_only
+
+    assert should_rewrite_query("Kako uraditi prenos robe?") is False
+    raw_email = "Poštovani Slobodane,\nzamolila bih vas da nam otvorite nove grupe za artikle.\nHvala unapred"
+    assert should_rewrite_query(raw_email) is True
+
+    class FakeChat:
+        def generate(self, prompt, system):
+            yield {"response": "otvaranje novih grupa artikala", "done": True}
+
+    assert rewrite_query(raw_email, FakeChat()) == "otvaranje novih grupa artikala"
+    assert rewrite_query("Kratko pitanje", FakeChat()) == "Kratko pitanje"
+
+    assert manual_heading_only({"kind": "manual", "text": "Komentari", "section": "DODAJ"}) is True
+    assert manual_heading_only({"kind": "manual", "text": "Sadržaj                   9", "section": None}) is True
+    assert (
+        manual_heading_only({"kind": "manual", "text": "Konto zaliha u formi LIN001M001.", "section": "1.2"}) is False
+    )

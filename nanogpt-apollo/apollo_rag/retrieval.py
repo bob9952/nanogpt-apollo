@@ -15,10 +15,23 @@ from .ranking import RANKERS, bm25, reciprocal_rank_fusion
 from .rerank import rerank_scores, rubric_adjustment
 from .text import fold_text, meaningful_terms, normalized_words, search_words, stem_tokens
 
+_MANUAL_STUB = re.compile(r"^(?:sadr[zž]aj|contents|komentari|napomena|slika)\b[\d\s.:_-]*$", re.I)
+
 
 def manual_heading_only(chunk):
+    if chunk["kind"] != "manual":
+        return False
+    compact = " ".join(chunk["text"].split())
+    if not compact:
+        return True
     section = chunk.get("section")
-    return chunk["kind"] == "manual" and bool(section) and " ".join(chunk["text"].split()) == " ".join(section.split())
+    if section and compact == " ".join(section.split()):
+        return True
+    if _MANUAL_STUB.fullmatch(compact):
+        return True
+    # Drop 1-word manual stubs (e.g. "Komentari") that carry no guidance.
+    words = compact.split()
+    return len(words) == 1 and len(compact) < 24
 
 
 def lexical_terms(text, pack: DomainPackConfig | None = None):

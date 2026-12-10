@@ -123,6 +123,12 @@ def _build_parser():
                 type=Path,
                 default=Path(os.environ.get("APOLLO_FEEDBACK_LOG", "data/private/feedback.jsonl")),
             )
+            command.add_argument(
+                "--lookup-db",
+                type=Path,
+                default=Path(os.environ["APOLLO_LOOKUP_DB"]) if os.environ.get("APOLLO_LOOKUP_DB") else None,
+                help="optional path to sw3_lookup.sqlite for exact form/menu/SQL lookup in Web UI",
+            )
         elif name == "evaluate":
             command.add_argument("--cases", type=Path, required=True)
             command.add_argument(

@@ -55,6 +55,7 @@ services:
       APOLLO_WEB_HOST: ${APOLLO_WEB_HOST:-127.0.0.1}
       APOLLO_WEB_PORT: ${APOLLO_WEB_PORT:-8787}
       APOLLO_FEEDBACK_LOG: /feedback/feedback.jsonl
+      APOLLO_LOOKUP_DB: ${APOLLO_LOOKUP_DB:-/feedback/sw3-forms-v2/sw3_lookup.sqlite}
       NO_PROXY: "*"
       no_proxy: "*"
     volumes:

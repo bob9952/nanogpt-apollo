@@ -24,6 +24,15 @@
       <button id="sendBtn" class="primary" type="submit">Pitaj</button>
     </form>
 
+    <details id="lookupPanel" class="lookup-panel" hidden>
+      <summary>SW3 tačna pretraga (forme, meniji, SLC001 polja, PL/pgSQL)</summary>
+      <form id="lookupForm" class="lookup-form">
+        <input id="lookupInput" type="text" placeholder="Unesite šifru forme, polje, meni ili funkciju (npr. FCM012M001, CENTR_SRC, button_post)..." required>
+        <button id="lookupBtn" class="primary" type="submit">Nađi</button>
+      </form>
+      <div id="lookupResults"></div>
+    </details>
+
     <div id="history"></div>
   </div>
   <script src="./app.js" defer></script>

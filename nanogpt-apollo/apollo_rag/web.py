@@ -9,8 +9,10 @@ import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from .answers import ask
+from .lookup import lookup_sw3
 
 MAX_BODY_BYTES = 65536
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -71,6 +73,7 @@ def make_handler(config, *, ask_fn=ask):
                 self.wfile.write(body)
                 return
             if path == "/api/health":
+                lookup_db = config.get("lookup_db")
                 self.send_json(
                     200,
                     {
@@ -79,8 +82,23 @@ def make_handler(config, *, ask_fn=ask):
                         "ranker": config["ranker"],
                         "kind": config["kind"],
                         "model": config["chat"].chat_model if config.get("chat") else config["ollama"].chat_model,
+                        "lookup_available": bool(lookup_db and Path(lookup_db).is_file()),
                     },
                 )
+                return
+            if path == "/api/lookup":
+                qs = parse_qs(urlsplit(self.path).query)
+                query = (qs.get("q") or [""])[0].strip()
+                lookup_db = config.get("lookup_db")
+                if not lookup_db or not Path(lookup_db).is_file():
+                    self.send_json(
+                        200, {"available": False, "query": query, "menus": [], "fields": [], "functions": []}
+                    )
+                    return
+                try:
+                    self.send_json(200, lookup_sw3(Path(lookup_db), query))
+                except Exception as error:
+                    self.send_json(500, {"error": str(error)})
                 return
             self.send_json(404, {"error": "Not found"})
 
