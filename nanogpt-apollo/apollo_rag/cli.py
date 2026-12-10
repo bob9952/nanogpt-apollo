@@ -87,6 +87,8 @@ def main(argv=None):
                 command.add_argument("--gold-context", action="store_true", help="generate using reviewed evidence directly")
                 command.add_argument("--gold-notes", action="store_true",
                                      help="use reviewed source notes instead of whole passages; requires --gold-context")
+                command.add_argument("--delay", type=float, default=0.0,
+                                     help="minimum seconds between answer generation calls (e.g. 4.5 for 15 RPM)")
             else:
                 command.add_argument("query")
                 command.add_argument("--subquery", dest="subqueries", action="append", default=[],

@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import re
 from statistics import mean
-from time import perf_counter
+from time import perf_counter, sleep
 
 from .answers import SYSTEM, answer_from_results, answer_prompt, answer_system, select_passages
 from .bundle import load_bundle
@@ -139,9 +139,11 @@ def passage_record(passage):
 
 def evaluate(cases, corpus, collection, ollama, *, ranker, kind, top_k,
              context_k, answers, use_focus, gold_context, chroma_host, chroma_port, progress=None,
-             gold_notes=False, split_query=False, chat=None):
+             gold_notes=False, split_query=False, chat=None, delay=0.0):
     if not cases:
         raise ValueError("No benchmark cases selected")
+    if delay < 0:
+        raise ValueError("--delay must be >= 0 seconds")
     if not 1 <= context_k <= top_k <= 100:
         raise ValueError("Require 1 <= --context-k <= --top-k <= 100")
     if use_focus and ranker != "hybrid":
@@ -175,6 +177,7 @@ def evaluate(cases, corpus, collection, ollama, *, ranker, kind, top_k,
         raise ValueError("Chat model is missing or remote; choose a tag from ollama list")
     records = []
     ragchecker_rows = []
+    last_answer_started = None
     for number, case in enumerate(cases, 1):
         if progress is not None:
             progress(number, len(cases), case["id"])
@@ -200,6 +203,11 @@ def evaluate(cases, corpus, collection, ollama, *, ranker, kind, top_k,
         context = []
         topics = result.get("search_focuses", ())
         if answers and (best or routed):
+            if delay > 0 and last_answer_started is not None:
+                remaining = delay - (perf_counter() - last_answer_started)
+                if remaining > 0:
+                    sleep(remaining)
+            last_answer_started = perf_counter()
             answer = answer_from_results(query, best, generator,
                                          retrieval_seconds=result["elapsed_seconds"], started=started,
                                          search_focuses=topics, routed=routed)

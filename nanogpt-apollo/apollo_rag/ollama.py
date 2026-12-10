@@ -239,10 +239,15 @@ class OpenAIChat:
         finish_reason = None
         line_number = 0
         try:
-            for attempt in range(1, 4):
+            for attempt in range(1, 5):
                 with self.client.stream("POST", self.completions_url, json=payload) as response:
-                    if response.status_code in (429, 503) and attempt < 3:
-                        time.sleep(1.5 * attempt)
+                    if response.status_code in (429, 503) and attempt < 4:
+                        retry_after = response.headers.get("retry-after", "").strip()
+                        try:
+                            wait = min(max(float(retry_after), 1.0), 60.0)
+                        except ValueError:
+                            wait = 2.0 * attempt
+                        time.sleep(wait)
                         continue
                     if response.is_error:
                         raise RuntimeError(

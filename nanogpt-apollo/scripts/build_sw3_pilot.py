@@ -246,7 +246,7 @@ def form_schemas(ddl_dir, form):
 
 
 def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("SER", "EN"),
-          partial_wildcards=True, sql_in_corpus=True, snapshot_id="sw3_07122026"):
+          partial_wildcards=True, sql_in_corpus=True, max_menus=10, snapshot_id="sw3_07122026"):
     if output_dir.exists():
         raise ValueError(f"Output directory already exists: {output_dir}")
     inputs = {key: find_input(metadata_dir, key) for key in INPUT_NAMES}
@@ -278,6 +278,7 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
     write_table(conn, "slc002", menus)
     write_table(conn, "cdc012", cdc012)
     functions = []
+    resolved_menus = []
 
     variants = menu_variants(menus, set(selected), install_vers, parents)
     for form in selected:
@@ -306,13 +307,25 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
             })
 
         for signature, layout in layouts.items():
-            first = layout["menus"][0]
+            for m in layout["menus"]:
+                resolved_menus.append({"form": form, "layout": signature, **m})
+            # Deduplicate by (menu, code1, code2), preferring SER over EN/other languages
+            deduped = {}
+            for m in layout["menus"]:
+                mkey = (m["menu"], m["code1"], m["code2"])
+                if mkey not in deduped or (deduped[mkey]["lang"] != "SER" and m["lang"] == "SER"):
+                    deduped[mkey] = m
+            shown_menus = list(deduped.values())
+            first = shown_menus[0]
             steps_text = " -> ".join(f"({c1}, {c2})" for _, c1, c2 in layout["steps"])
             lines = [f"# Forma `{form}` raspored `{signature}`: {first['title']}", "",
                      f"Izvoz `{snapshot_id}`. Redosled koda: {steps_text}; "
                      f"verzije: `{' -> '.join(layout['chain'])}`.", "", "## Meni stavke koje otvaraju ovaj raspored", ""]
+            capped = shown_menus[:max_menus] if max_menus > 0 else shown_menus
             lines += [f"- `{m['menu']}` ver=`{m['ver']}` code1=`{m['code1']}` code2=`{m['code2']}` "
-                      f"lang=`{m['lang']}`: {m['path']} -> **{m['title']}**" for m in layout["menus"]]
+                      f"lang=`{m['lang']}`: {m['path']} -> **{m['title']}**" for m in capped]
+            if len(shown_menus) > len(capped):
+                lines.append(f"- ... i još {len(shown_menus) - len(capped)} meni stavki u `sw3_lookup.sqlite` (tabela `resolved_menus`).")
             for (block, lang), entries in sorted(layout["fields"].items()):
                 active = [(label, r) for label, r in entries if r.get("attrib") != "-"]
                 hidden = [r.get("field") for _, r in entries if r.get("attrib") == "-"]
@@ -340,8 +353,12 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
             schema_lines.append(f"- `{schema_dir.name}` ({role}): " + ", ".join(f"`{n}`" for n in names))
 
         titles = sorted({m["title"] for layout in layouts.values() for m in layout["menus"] if m["title"]})
+        shown_titles = titles[:max_menus] if max_menus > 0 else titles
+        title_summary = "; ".join(shown_titles) or "nema meni stavki u slc002"
+        if len(titles) > len(shown_titles):
+            title_summary += f" (i još {len(titles) - len(shown_titles)} u sw3_lookup.sqlite)"
         overview = [f"# Forma `{form}` (G5 Webix `wx_{form.lower()}`)", "",
-                    f"Izvoz `{snapshot_id}`. Nazivi u meniju: " + ("; ".join(titles) or "nema meni stavki u slc002") + ".",
+                    f"Izvoz `{snapshot_id}`. Nazivi u meniju: {title_summary}.",
                     "", f"- Blokovi: " + ", ".join(f"`{b}`" for b in blocks),
                     f"- Rasporedi polja: " + (", ".join(f"`layout_{s}`" for s in layouts) or "nema"), "",
                     "## PostgreSQL šeme i funkcije", ""] + (schema_lines or ["- nema izvezenih šema"])
@@ -357,6 +374,7 @@ def build(metadata_dir, ddl_dir, output_dir, forms=(), install_vers=(), langs=("
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(sql_file, target)
     write_table(conn, "functions", functions)
+    write_table(conn, "resolved_menus", resolved_menus)
     conn.commit()
     conn.close()
 
@@ -389,12 +407,14 @@ def main(argv=None):
     parser.add_argument("--lang", action="append", default=[], help="default: SER and EN")
     parser.add_argument("--no-partial-wildcards", action="store_true", help="skip (code1,'!') and ('!',code2)")
     parser.add_argument("--no-sql-in-corpus", action="store_true", help="keep PL/pgSQL only in sw3_lookup.sqlite")
+    parser.add_argument("--max-menus", type=int, default=10, help="max menu lines per layout Markdown file (0 = unlimited; full list in sw3_lookup.sqlite)")
     parser.add_argument("--snapshot-id", default="sw3_07122026")
     args = parser.parse_args(argv)
     manifest = build(args.metadata_dir.resolve(), args.ddl_dir.resolve(), args.output.resolve(),
                      forms=args.form, install_vers=args.ver, langs=tuple(args.lang or ("SER", "EN")),
                      partial_wildcards=not args.no_partial_wildcards,
-                     sql_in_corpus=not args.no_sql_in_corpus, snapshot_id=args.snapshot_id)
+                     sql_in_corpus=not args.no_sql_in_corpus, max_menus=args.max_menus,
+                     snapshot_id=args.snapshot_id)
     print(f"Built {args.output.resolve()}: {len(manifest['forms'])} forms, "
           f"{len(manifest['files'])} corpus files, {manifest['functions']} functions in sw3_lookup.sqlite")
 

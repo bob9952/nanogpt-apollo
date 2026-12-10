@@ -96,3 +96,21 @@ def test_document_form_uses_cdc012_then_template_and_writes_lookup(tmp_path):
     with sqlite3.connect(out / "sw3_lookup.sqlite") as conn:
         assert conn.execute("select count(*) from slc001").fetchone()[0] == 5
         assert conn.execute("select count(*) from slc002").fetchone()[0] == 2
+        assert conn.execute("select count(*) from resolved_menus").fetchone()[0] >= 1
+
+
+def test_menu_list_capped_in_markdown_but_full_in_sqlite(tmp_path):
+    block = "wx_lin001m001p1"
+    meta, ddl = fixture(tmp_path, [field(block, "BASE", "!", "!", "F1", "polje")])
+    extra_menus = [
+        {"menu": f"M{i}", "menu_p": "M1", "ver": "BASE", "frm": "LIN001M001",
+         "code1": "!", "code2": "!", "lang": "SER", "dsc": f"OPCIJA {i}"}
+        for i in range(15)
+    ]
+    (meta / "slc002.txt").write_text(pipe(extra_menus))
+    out = tmp_path / "out"
+    sw3.build(meta, ddl, out, forms=["LIN001M001"], langs=("SER",), max_menus=5)
+    text = layout_text(out, "lin001m001")
+    assert "i još 10 meni stavki u `sw3_lookup.sqlite`" in text
+    with sqlite3.connect(out / "sw3_lookup.sqlite") as conn:
+        assert conn.execute("select count(*) from resolved_menus").fetchone()[0] == 15
