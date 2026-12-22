@@ -36,6 +36,29 @@ done
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "==> [1/3] Building SW3 cards (ver=$VER)..."
   mkdir -p "$ROOT/data/private"
+
+  # Preserve a unified FTS5 sw3_lookup.sqlite (built by scripts/build_sw3_db.py)
+  # so build_sw3_pilot.py --overwrite cannot replace it with the legacy 5-table DB.
+  UNIFIED_BACKUP=""
+  if [[ -f "$SW3_DIR/sw3_lookup.sqlite" ]]; then
+    DB_BYTES=$(wc -c < "$SW3_DIR/sw3_lookup.sqlite" | tr -d '[:space:]')
+    if [[ -f "$SW3_DIR/sw3_db_manifest.json" || "$DB_BYTES" -gt 5242880 ]]; then
+      UNIFIED_BACKUP="$ROOT/data/private/.sw3_unified_backup.$$"
+      mkdir -p "$UNIFIED_BACKUP"
+      cp -p "$SW3_DIR/sw3_lookup.sqlite" "$UNIFIED_BACKUP/sw3_lookup.sqlite"
+      [[ -f "$SW3_DIR/sw3_db_manifest.json" ]] && cp -p "$SW3_DIR/sw3_db_manifest.json" "$UNIFIED_BACKUP/sw3_db_manifest.json"
+      restore_unified_db() {
+        if [[ -n "${UNIFIED_BACKUP:-}" && -d "$UNIFIED_BACKUP" ]]; then
+          mkdir -p "$SW3_DIR"
+          mv -f "$UNIFIED_BACKUP/sw3_lookup.sqlite" "$SW3_DIR/sw3_lookup.sqlite"
+          [[ -f "$UNIFIED_BACKUP/sw3_db_manifest.json" ]] && mv -f "$UNIFIED_BACKUP/sw3_db_manifest.json" "$SW3_DIR/sw3_db_manifest.json"
+          rmdir "$UNIFIED_BACKUP" 2>/dev/null || true
+        fi
+      }
+      trap restore_unified_db EXIT
+    fi
+  fi
+
   DDL_MOUNT=()
   DDL_ARG="/ddl-missing"
   if [[ -d "$DDL_DIR" ]]; then
@@ -52,6 +75,13 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     --metadata-dir /meta --ddl-dir "$DDL_ARG" \
     --output /private/sw3-forms-v2 \
     --ver "$VER" --no-sql-in-corpus --overwrite
+
+  if [[ -n "$UNIFIED_BACKUP" ]]; then
+    restore_unified_db
+    UNIFIED_BACKUP=""
+    trap - EXIT
+    echo "    Preserved unified sw3_lookup.sqlite (did not overwrite with legacy pilot DB)."
+  fi
 else
   echo "==> [1/3] Skipping SW3 build (--skip-build); using existing $SW3_DIR/source"
 fi
@@ -68,6 +98,15 @@ if [[ -d "$ROOT/knowledge/support-cards" ]]; then
     manuals+=(--manual "/cards/$(basename "$f")")
   done
 fi
+G5_MOUNT=()
+if [[ -d "$ROOT/docs/g5-modules" ]]; then
+  G5_MOUNT=(-v "$ROOT/docs/g5-modules:/g5docs:ro")
+  while IFS= read -r -d '' f; do
+    [[ "$(basename "$f")" == "README.md" ]] && continue
+    rel="${f#"$ROOT/docs/g5-modules/"}"
+    manuals+=(--manual "/g5docs/$rel")
+  done < <(find "$ROOT/docs/g5-modules" -type f -name '*.md' -print0 | sort -z)
+fi
 
 TMP_NAME="${CORPUS_NAME}.tmp.$$"
 CARD_MOUNT=()
@@ -77,6 +116,7 @@ APOLLO_CORPUS_DIR="$ROOT/data/private" docker compose run --rm \
   -v "$ERP_DIR:/inputs:ro" \
   -v "$SW3_DIR/source:/sw3:ro" \
   "${CARD_MOUNT[@]}" \
+  "${G5_MOUNT[@]}" \
   -v "$ROOT/data/private:/prepared" \
   -v "$ROOT/.cache/huggingface:/tokenizer-cache" \
   assistant prepare "${manuals[@]}" \

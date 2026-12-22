@@ -134,9 +134,35 @@ lookupForm.addEventListener('submit', async e => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     const parts = [];
+    if (data.forms && data.forms.length) {
+      parts.push(`<div class="lookup-group"><h3>G5 Forme (${data.forms.length})</h3>` +
+        data.forms.map(f => `<div class="lookup-row"><code>${esc(f.form)}</code> — <strong>${esc(f.title_ser || f.title_en || '')}</strong> (${esc(f.form_type)}) · blokovi: <code>${esc(f.block_schemas || '—')}</code> · tabele: <code>${esc(f.tables_used || '—')}</code></div>`).join('') +
+        '</div>');
+    }
+    if (data.tables && data.tables.length) {
+      parts.push(`<div class="lookup-group"><h3>Tabele / Pogledi (${data.tables.length})</h3>` +
+        data.tables.map(t => {
+          const cols = (t.columns || []).map(c => `<code>${esc(c.column_name)}</code>${c.is_pk ? ' [PK]' : ''} ${esc(c.data_type)}${c.dsc_ser ? ' — ' + esc(c.dsc_ser) : ''}`).join('<br>');
+          return `<details class="lookup-row"><summary><code>${esc(t.name)}</code> (${esc(t.object_type)}, ${esc(t.scopes)}) — <strong>${esc(t.dsc_ser || t.dsc_en || '')}</strong> · PK: <code>${esc(t.pk_cols || '—')}</code> (${esc(t.column_count)} kol.)</summary><div class="sql-pre">${cols || '(nema kolona)'}</div></details>`;
+        }).join('') +
+        '</div>');
+    }
+    if (data.doc_types && data.doc_types.length) {
+      parts.push(`<div class="lookup-group"><h3>Tipovi dokumenata CDC001 (${data.doc_types.length})</h3>` +
+        data.doc_types.map(d => {
+          const modes = (d.modes || []).map(m => `${esc(m.docmode)}${m.genproc ? ' → ' + esc(m.genproc) : ''}${m.doc_c ? ' (storno: ' + esc(m.doc_c) + ')' : ''}`).join(', ');
+          return `<div class="lookup-row"><code>${esc(d.doc)}</code> — <strong>${esc(d.dsc)}</strong> (tip=${esc(d.doctyp)}, nalog=${esc(d.fjrn || '—')})${modes ? ' · procesi: ' + modes : ''}</div>`;
+        }).join('') +
+        '</div>');
+    }
+    if (data.messages && data.messages.length) {
+      parts.push(`<div class="lookup-group"><h3>Poruke i greške SLC004 (${data.messages.length})</h3>` +
+        data.messages.map(m => `<div class="lookup-row"><code>${esc(m.tp)}:${esc(m.mess)}</code> [${esc(m.lang)}/${esc(m.ver)}] — <strong>${esc(m.dsc)}</strong>${m.used_in && m.used_in.length ? ' · koristi: <code>' + esc(m.used_in.join(', ')) + '</code>' : ''}</div>`).join('') +
+        '</div>');
+    }
     if (data.menus && data.menus.length) {
       parts.push(`<div class="lookup-group"><h3>Meniji (${data.menus.length})</h3>` +
-        data.menus.map(m => `<div class="lookup-row"><code>${esc(m.form)}</code> · <code>${esc(m.menu)}</code> (ver=${esc(m.ver)}, c1=${esc(m.code1)}, c2=${esc(m.code2)}): ${esc(m.path)} → <strong>${esc(m.title)}</strong></div>`).join('') +
+        data.menus.map(m => `<div class="lookup-row"><code>${esc(m.form)}</code> · <code>${esc(m.menu)}</code> (ver=${esc(m.ver)}, c1=${esc(m.code1)}, c2=${esc(m.code2)}): ${esc(m.path)} → <strong>${esc(m.title)}</strong>${m.roles ? ' · role: <code>' + esc(m.roles) + '</code>' : ''}</div>`).join('') +
         '</div>');
     }
     if (data.fields && data.fields.length) {
@@ -144,9 +170,14 @@ lookupForm.addEventListener('submit', async e => {
         data.fields.map(f => `<div class="lookup-row"><code>${esc(f.frm)}.${esc(f.field)}</code> "${esc(f.value || f.ttip || '')}" ${f.item_type ? `(${esc(f.item_type)})` : ''} ${f.lov1 ? `lov=<code>${esc(f.lov1)}</code>` : ''} [ver=${esc(f.ver)}, ${esc(f.code1)}/${esc(f.code2)}]</div>`).join('') +
         '</div>');
     }
+    if (data.lovs && data.lovs.length) {
+      parts.push(`<div class="lookup-group"><h3>LOV definicije (${data.lovs.length})</h3>` +
+        data.lovs.map(l => `<details class="lookup-row"><summary><code>${esc(l.lovid)}</code> → <code>${esc(l.queryid || '—')}</code> (${esc(l.tables_used || '—')})</summary><pre class="sql-pre">${esc(l.querytext || '')}\n\nKolone: ${esc(l.columns_json)}\nBindovi: ${esc(l.binds_json)}</pre></details>`).join('') +
+        '</div>');
+    }
     if (data.functions && data.functions.length) {
       parts.push(`<div class="lookup-group"><h3>PL/pgSQL funkcije (${data.functions.length})</h3>` +
-        data.functions.map(fn => `<details class="lookup-row"><summary><code>${esc(fn.schema)}.${esc(fn.name)}</code> (${esc(fn.path)})</summary><pre class="sql-pre">${esc(fn.sql)}</pre></details>`).join('') +
+        data.functions.map(fn => `<details class="lookup-row"><summary><code>${esc(fn.schema)}.${esc(fn.name)}</code> (${esc(fn.path)})${fn.tables_used ? ' · tabele: <code>' + esc(fn.tables_used) + '</code>' : ''}</summary><pre class="sql-pre">${esc(fn.sql)}</pre></details>`).join('') +
         '</div>');
     }
     lookupResults.innerHTML = parts.length ? parts.join('') : '<div class="meta">Nema rezultata u sw3_lookup.sqlite.</div>';

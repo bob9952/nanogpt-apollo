@@ -30,6 +30,7 @@ chroma_db/
 *.onnx
 docs/apollo-expanded-v6/
 docs/slc001-data/
+docs/sw3_readonly/
 docs/*.doc
 docs/*.docx
 docs/*.pdf
