@@ -66,6 +66,8 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     DDL_ARG="/ddl"
   fi
   docker compose run --rm \
+    --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp \
     -v "$ROOT/docs/slc001-data:/meta:ro" \
     "${DDL_MOUNT[@]}" \
     -v "$ROOT/data/private:/private" \
@@ -112,7 +114,12 @@ TMP_NAME="${CORPUS_NAME}.tmp.$$"
 CARD_MOUNT=()
 [[ -d "$ROOT/knowledge/support-cards" ]] && CARD_MOUNT=(-v "$ROOT/knowledge/support-cards:/cards:ro")
 
+mkdir -p "$ROOT/data/private" "$ROOT/.cache/huggingface"
+
 APOLLO_CORPUS_DIR="$ROOT/data/private" docker compose run --rm \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -e HF_HOME=/tokenizer-cache \
   -v "$ERP_DIR:/inputs:ro" \
   -v "$SW3_DIR/source:/sw3:ro" \
   "${CARD_MOUNT[@]}" \
@@ -128,7 +135,10 @@ rm -rf "$ROOT/data/private/$CORPUS_NAME"
 mv "$ROOT/data/private/$TMP_NAME" "$ROOT/data/private/$CORPUS_NAME"
 
 echo "==> [3/3] Indexing $CORPUS_NAME into Chroma ($COLLECTION)..."
-APOLLO_CORPUS_DIR="$ROOT/data/private/$CORPUS_NAME" docker compose run --rm assistant index \
+APOLLO_CORPUS_DIR="$ROOT/data/private/$CORPUS_NAME" docker compose run --rm \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  assistant index \
   --corpus /corpus --collection "$COLLECTION" --kind both \
   --embed-model "$EMBED_MODEL" --embed-dim "$EMBED_DIM" --embed-prefix "$EMBED_PREFIX"
 

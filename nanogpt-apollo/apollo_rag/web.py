@@ -128,6 +128,7 @@ def make_handler(config, *, ask_fn=ask):
                         chroma_host=config["chroma_host"],
                         chroma_port=config["chroma_port"],
                         pack=config.get("pack"),
+                        lookup_db=config.get("lookup_db"),
                     )
                 except Exception as error:
                     self.send_json(500, {"error": str(error)})

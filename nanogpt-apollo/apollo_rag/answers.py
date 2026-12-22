@@ -5,12 +5,26 @@ import re
 from time import perf_counter
 
 from .chunks import clipped_spans
+from .lookup import lookup_evidence_passages
 from .ollama import NUM_CTX, NUM_PREDICT
 from .pack import DomainPackConfig, load_pack
 from .retrieval import form_codes, lexical_terms, route_terms, search, topic_terms
 
 TEMPLATE_HEADROOM = 128
 FOCUS_EXCERPT_BYTES = 800
+CITATION_GROUP_RE = re.compile(r"\[([^\[\]]+)\]")
+CITATION_ITEM_RE = re.compile(r"\bP(\d+)\b")
+CITATION_LIST_RE = re.compile(r"\s*P\d+(?:\s*[,;/]\s*P\d+)*\s*")
+
+
+def extract_citations(text: str) -> set[str]:
+    """Extract passage numbers from single ([P1]) and grouped ([P1, P2, P5]) citations."""
+    cited: set[str] = set()
+    for match in CITATION_GROUP_RE.finditer(text):
+        inner = match.group(1)
+        if CITATION_LIST_RE.fullmatch(inner):
+            cited.update(CITATION_ITEM_RE.findall(inner))
+    return cited
 REWRITE_SYSTEM = (
     "Extract the core ERP support question from the user's message as a single concise search query "
     "(max 25 words, same language). Strip greetings, names, signatures, dates, invoice numbers, and product lists. "
@@ -181,6 +195,7 @@ def ask(
     subqueries=(),
     chat=None,
     pack: DomainPackConfig | None = None,
+    lookup_db=None,
 ):
     started = perf_counter()
     cfg = pack or load_pack()
@@ -191,14 +206,28 @@ def ask(
     if chroma_port is not None:
         options["chroma_port"] = chroma_port
     retrieval = search(corpus, collection, search_query, ollama, **options)
+    results = list(retrieval["results"])
+    search_focuses = tuple(retrieval.get("search_focuses", ()))
+    if lookup_db:
+        extra = lookup_evidence_passages(lookup_db, search_query, max_passages=2)
+        for passage in extra:
+            codes = passage.pop("_matched_codes", ())
+            matched_focuses = [
+                focus
+                for focus in search_focuses
+                if any(re.search(rf"\b{re.escape(code)}\b", focus, re.I) for code in codes)
+            ]
+            if matched_focuses:
+                passage["search_focus"] = matched_focuses
+            results.append(passage)
     return answer_from_results(
         query,
-        retrieval["results"],
+        results,
         chat or ollama,
         retrieval_seconds=retrieval["elapsed_seconds"],
         started=started,
         on_text=on_text,
-        search_focuses=retrieval.get("search_focuses", ()),
+        search_focuses=search_focuses,
         routed=ranker == "routed",
         pack=cfg,
     )
@@ -297,7 +326,7 @@ def answer_from_results(
         status["error"] = str(error)
         status["warnings"].append("Generisanje nije uspelo; vec ispisani tekst je delimican, neproveren odgovor.")
     status["total_seconds"] = perf_counter() - started
-    cited = set(re.findall(r"\[P(\d+)\]", status["text"]))
+    cited = extract_citations(status["text"])
     known = {source["citation"][1:] for source in sources}
     unknown = sorted(cited - known)
     if unknown:

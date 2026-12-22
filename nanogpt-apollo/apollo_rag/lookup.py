@@ -10,6 +10,53 @@ import sqlite3
 from pathlib import Path
 
 FTS_TOKEN_RE = re.compile(r"[0-9A-Za-zČĆŽŠĐčćžšđ_]+")
+FTS_STOPWORDS = frozenset(
+    {
+        "gde",
+        "kako",
+        "sta",
+        "šta",
+        "koja",
+        "koje",
+        "koji",
+        "zasto",
+        "zašto",
+        "kada",
+        "ili",
+        "ali",
+        "kao",
+        "sam",
+        "smo",
+        "ste",
+        "jesu",
+        "nije",
+        "nisu",
+        "moze",
+        "može",
+        "mogu",
+        "treba",
+        "imam",
+        "ima",
+        "kod",
+        "preko",
+        "nego",
+        "samo",
+        "sve",
+        "svi",
+        "vec",
+        "već",
+        "jos",
+        "još",
+        "the",
+        "and",
+        "for",
+        "with",
+        "where",
+        "how",
+        "what",
+        "can",
+    }
+)
 
 
 def _tables(conn: sqlite3.Connection) -> set[str]:
@@ -20,31 +67,39 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
 
 
-def _fts_query(term: str) -> str:
+def _fts_query(term: str, *, mode: str = "AND") -> str:
     tokens = FTS_TOKEN_RE.findall(term)
+    if mode == "OR":
+        tokens = [t for t in tokens if len(t) >= 3 and t.lower() not in FTS_STOPWORDS]
     if not tokens:
         return ""
-    return " AND ".join(f'"{tok}"*' if len(tok) >= 3 else f'"{tok}"' for tok in tokens[:8])
+    sep = f" {mode} "
+    return sep.join(f'"{tok}"*' if len(tok) >= 3 else f'"{tok}"' for tok in tokens[:8])
 
 
-def _fts_ids(conn: sqlite3.Connection, entity_type: str, fts_expr: str, limit: int, exact: str = "") -> list[str]:
-    if not fts_expr:
-        return []
-    try:
-        rows = conn.execute(
-            """
-            SELECT entity_id
-            FROM sw3_fts
-            WHERE entity_type = ? AND sw3_fts MATCH ?
-            ORDER BY CASE WHEN UPPER(entity_id) = UPPER(?) THEN 0 ELSE 1 END,
-                     bm25(sw3_fts, 0.0, 0.0, 0.0, 5.0, 1.0)
-            LIMIT ?
-            """,
-            (entity_type, fts_expr, exact, limit),
-        ).fetchall()
-    except sqlite3.OperationalError:
-        return []
-    return [row[0] for row in rows]
+def _fts_ids(
+    conn: sqlite3.Connection, entity_type: str, fts_expr: str, limit: int, exact: str = "", or_expr: str = ""
+) -> list[str]:
+    for expr in (fts_expr, or_expr):
+        if not expr:
+            continue
+        try:
+            rows = conn.execute(
+                """
+                SELECT entity_id
+                FROM sw3_fts
+                WHERE entity_type = ? AND sw3_fts MATCH ?
+                ORDER BY CASE WHEN UPPER(entity_id) = UPPER(?) THEN 0 ELSE 1 END,
+                         bm25(sw3_fts, 0.0, 0.0, 0.0, 5.0, 1.0)
+                LIMIT ?
+                """,
+                (entity_type, expr, exact, limit),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            continue
+        if rows:
+            return [row[0] for row in rows]
+    return []
 
 
 def _empty_result(query: str, *, available: bool) -> dict:
@@ -72,7 +127,8 @@ def lookup_sw3(db_path: Path, query: str, *, limit: int = 15) -> dict:
         return _empty_result(term, available=False)
 
     like = f"%{term}%"
-    fts_expr = _fts_query(term)
+    fts_expr = _fts_query(term, mode="AND")
+    or_expr = _fts_query(term, mode="OR") if len(FTS_TOKEN_RE.findall(term)) >= 3 else ""
     conn = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
@@ -82,7 +138,7 @@ def lookup_sw3(db_path: Path, query: str, *, limit: int = 15) -> dict:
 
         # 1. Forms
         if "forms" in tables:
-            ids = _fts_ids(conn, "form", fts_expr, limit, exact=term) if has_fts else []
+            ids = _fts_ids(conn, "form", fts_expr, limit, exact=term, or_expr=or_expr) if has_fts else []
             if ids:
                 ph = ",".join("?" for _ in ids)
                 by_id = {
@@ -133,7 +189,7 @@ def lookup_sw3(db_path: Path, query: str, *, limit: int = 15) -> dict:
 
         # 3. DB tables & columns (cpa/sab/s3 + slc009/slc010)
         if "db_tables" in tables:
-            ids = _fts_ids(conn, "table", fts_expr, limit, exact=term) if has_fts else []
+            ids = _fts_ids(conn, "table", fts_expr, limit, exact=term, or_expr=or_expr) if has_fts else []
             if ids:
                 ph = ",".join("?" for _ in ids)
                 by_id = {
@@ -254,7 +310,7 @@ def lookup_sw3(db_path: Path, query: str, *, limit: int = 15) -> dict:
 
         # 6. Error/warning messages (slc004 + function_messages)
         if "messages" in tables:
-            ids = _fts_ids(conn, "message", fts_expr, limit) if has_fts else []
+            ids = _fts_ids(conn, "message", fts_expr, limit, or_expr=or_expr) if has_fts else []
             msg_out = []
             if ids:
                 for eid in ids:
@@ -294,7 +350,7 @@ def lookup_sw3(db_path: Path, query: str, *, limit: int = 15) -> dict:
 
         # 7. Document types (cdc001 + cdc002)
         if "doc_types" in tables:
-            ids = _fts_ids(conn, "doc_type", fts_expr, limit, exact=term) if has_fts else []
+            ids = _fts_ids(conn, "doc_type", fts_expr, limit, exact=term, or_expr=or_expr) if has_fts else []
             if ids:
                 ph = ",".join("?" for _ in ids)
                 by_id = {
@@ -357,5 +413,296 @@ def lookup_sw3(db_path: Path, query: str, *, limit: int = 15) -> dict:
                 result["functions"] = fn_out
 
         return result
+    finally:
+        conn.close()
+
+
+FORM_CODE_RE = re.compile(r"\b([A-Za-z]{3}\d{3}[A-Za-z]\d{3})\b")
+TABLE_CODE_RE = re.compile(r"\b([A-Za-z]{3}\d{3})\b")
+DOC_CODE_RE = re.compile(r"\b([A-Za-z]{1,4}\d{1,3}[A-Za-z]?)\b")
+ERR_CODE_RE = re.compile(r"\b(APL|ERR|ALR|WRN|INF|MSG)[:\s_-]([A-Za-z0-9]{3,12})\b", re.I)
+ERROR_HINT_RE = re.compile(r"(gre[šs]k|poruk|ravnote[žz]|ne\s+mo[žz]|blokir|zaklju[čc]|storn)", re.I)
+DOC_CODE_IGNORE = frozenset({"G4", "G5", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11"})
+
+
+def _unique_upper(values) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for v in values:
+        u = v.upper()
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
+
+
+def lookup_evidence_passages(db_path: Path | str | None, query: str, *, max_passages: int = 2) -> list[dict]:
+    """Return compact structured SW3 lookup passages for exact codes/errors mentioned in a query.
+
+    Only emits high-precision matches (exact doc_types, forms, tables, or error codes/messages)
+    so RAG context is enriched without injecting unrelated rows.
+    """
+    term = (query or "").strip()
+    if not db_path or not term or max_passages <= 0:
+        return []
+    path = Path(db_path)
+    if not path.is_file():
+        return []
+
+    form_hits_q = _unique_upper(FORM_CODE_RE.findall(term))
+    table_hits_q = [t for t in _unique_upper(TABLE_CODE_RE.findall(term)) if not any(f.startswith(t) for f in form_hits_q)]
+    doc_hits_q = [
+        d
+        for d in _unique_upper(DOC_CODE_RE.findall(term))
+        if d not in DOC_CODE_IGNORE and d not in form_hits_q and d not in table_hits_q and len(d) <= 6
+    ]
+    err_pairs_q = [(tp.upper(), mess.upper()) for tp, mess in ERR_CODE_RE.findall(term)]
+
+    conn = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    passages: list[dict] = []
+    try:
+        tables = _tables(conn)
+        has_fts = "sw3_fts" in tables
+
+        # 1. Exact document types + processes (cdc001 / cdc002)
+        if doc_hits_q and "doc_types" in tables and len(passages) < max_passages:
+            ph = ",".join("?" for _ in doc_hits_q)
+            doc_rows = conn.execute(
+                f"SELECT doc, dsc, note, doctyp, fjrn, stat1, stat2 FROM doc_types WHERE UPPER(doc) IN ({ph}) ORDER BY doc",
+                doc_hits_q,
+            ).fetchall()
+            if doc_rows:
+                lines = []
+                matched_codes = []
+                for dr in doc_rows[:6]:
+                    dcode = dr["doc"]
+                    matched_codes.append(dcode)
+                    meta_bits = []
+                    if dr["doctyp"]:
+                        meta_bits.append(f"doctyp={dr['doctyp']}")
+                    if dr["fjrn"]:
+                        meta_bits.append(f"fjrn={dr['fjrn']}")
+                    if dr["stat2"]:
+                        meta_bits.append(f"stat2={dr['stat2']}")
+                    header = f"Tip dokumenta `{dcode}` — {dr['dsc'] or '—'}"
+                    if meta_bits:
+                        header += f" ({', '.join(meta_bits)})"
+                    lines.append(header)
+                    if dr["note"]:
+                        lines.append(f"  Napomena: {dr['note']}")
+                    if "doc_modes" in tables:
+                        mrows = conn.execute(
+                            """
+                            SELECT m.docmode, m.genproc, m.doc_c, m.docmode_c, COALESCE(p.dsc, '') AS proc_dsc
+                            FROM doc_modes m
+                            LEFT JOIN processes p ON p.docmode = m.docmode
+                            WHERE m.doc = ?
+                            ORDER BY m.docmode
+                            LIMIT 12
+                            """,
+                            (dcode,),
+                        ).fetchall()
+                        if mrows:
+                            starts = [m["docmode"] for m in mrows if (m["genproc"] or "").upper() == "YES"]
+                            follows = [m["docmode"] for m in mrows if (m["genproc"] or "").upper() == "NO"]
+                            storno = [
+                                f"{m['docmode']}->{m['doc_c']}/{m['docmode_c']}"
+                                for m in mrows
+                                if m["doc_c"]
+                            ]
+                            if starts:
+                                lines.append(
+                                    f"  Procesi gde `{dcode}` ZAPOČINJE tok (genproc=YES): {', '.join(starts)}"
+                                )
+                            if follows:
+                                lines.append(
+                                    f"  Procesi gde `{dcode}` NASTAJE iz prethodnog dokumenta (genproc=NO): {', '.join(follows)}"
+                                )
+                            if storno:
+                                lines.append(f"  Storno veze (doc_c): {', '.join(storno[:6])}")
+                passages.append(
+                    {
+                        "id": f"sw3_lookup:doc_types:{','.join(matched_codes)}",
+                        "kind": "source",
+                        "path": "sw3_lookup.sqlite",
+                        "line_start": 1,
+                        "line_end": len(lines),
+                        "section": f"SW3 Šifarnik dokumenata (cdc001/cdc002): {', '.join(matched_codes)}",
+                        "scope": "sw3_lookup",
+                        "text": "\n".join(lines),
+                        "_matched_codes": tuple(matched_codes),
+                    }
+                )
+
+        # 2. Exact form codes (forms + resolved_menus + function_messages)
+        if form_hits_q and "forms" in tables and len(passages) < max_passages:
+            ph = ",".join("?" for _ in form_hits_q)
+            frows = conn.execute(
+                f"SELECT form, title_ser, title_en, form_type, webix_type, tables_used, block_schemas FROM forms WHERE form IN ({ph}) ORDER BY form",
+                form_hits_q,
+            ).fetchall()
+            if frows:
+                lines = []
+                matched_codes = []
+                for fr in frows[:4]:
+                    fcode = fr["form"]
+                    matched_codes.append(fcode)
+                    title = fr["title_ser"] or fr["title_en"] or "—"
+                    lines.append(f"Forma `{fcode}` — {title} ({fr['form_type']})")
+                    if fr["tables_used"]:
+                        lines.append(f"  Tabele: {fr['tables_used']}")
+                    if "resolved_menus" in tables:
+                        mcols = _columns(conn, "resolved_menus")
+                        roles_sql = "roles" if "roles" in mcols else "'' AS roles"
+                        mrows = conn.execute(
+                            f"SELECT DISTINCT menu, path, {roles_sql} FROM resolved_menus WHERE form = ? ORDER BY CASE WHEN lang = 'SER' THEN 0 ELSE 1 END, menu LIMIT 3",
+                            (fcode,),
+                        ).fetchall()
+                        for mr in mrows:
+                            role_s = f" | role: {mr['roles']}" if mr["roles"] else ""
+                            lines.append(f"  Meni `{mr['menu']}`: {mr['path']}{role_s}")
+                    if "function_messages" in tables:
+                        msgs = conn.execute(
+                            "SELECT DISTINCT tp, mess, resolved_dsc FROM function_messages WHERE form = ? AND resolved_dsc != '' LIMIT 4",
+                            (fcode,),
+                        ).fetchall()
+                        if msgs:
+                            lines.append(
+                                "  Poruke: " + "; ".join(f"{m['tp']}:{m['mess']}={m['resolved_dsc']}" for m in msgs)
+                            )
+                passages.append(
+                    {
+                        "id": f"sw3_lookup:forms:{','.join(matched_codes)}",
+                        "kind": "source",
+                        "path": "sw3_lookup.sqlite",
+                        "line_start": 1,
+                        "line_end": len(lines),
+                        "section": f"SW3 Forma (slc002/slc005/p_wx): {', '.join(matched_codes)}",
+                        "scope": "sw3_lookup",
+                        "text": "\n".join(lines),
+                        "_matched_codes": tuple(matched_codes),
+                    }
+                )
+
+        # 3. Exact table codes (db_tables + db_columns)
+        if table_hits_q and "db_tables" in tables and len(passages) < max_passages:
+            ph = ",".join("?" for _ in table_hits_q)
+            trows = conn.execute(
+                f"SELECT name, object_type, dsc_ser, dsc_en, pk_cols, column_count FROM db_tables WHERE name IN ({ph}) ORDER BY name",
+                table_hits_q,
+            ).fetchall()
+            if trows:
+                lines = []
+                matched_codes = []
+                for tr in trows[:4]:
+                    tname = tr["name"]
+                    matched_codes.append(tname)
+                    dsc = tr["dsc_ser"] or tr["dsc_en"] or "—"
+                    pk = f" | PK: {tr['pk_cols']}" if tr["pk_cols"] else ""
+                    lines.append(f"Tabela `{tname}` ({tr['object_type']}, {tr['column_count']} kol.{pk}): {dsc}")
+                    if "db_columns" in tables:
+                        crows = conn.execute(
+                            "SELECT column_name, data_type, dsc_ser FROM db_columns WHERE table_name = ? AND dsc_ser != '' LIMIT 10",
+                            (tname,),
+                        ).fetchall()
+                        if crows:
+                            lines.append(
+                                "  Kolone: "
+                                + ", ".join(f"{c['column_name']} ({c['dsc_ser']})" for c in crows)
+                            )
+                passages.append(
+                    {
+                        "id": f"sw3_lookup:tables:{','.join(matched_codes)}",
+                        "kind": "source",
+                        "path": "sw3_lookup.sqlite",
+                        "line_start": 1,
+                        "line_end": len(lines),
+                        "section": f"SW3 Baza tabela (sab/cpa/slc009): {', '.join(matched_codes)}",
+                        "scope": "sw3_lookup",
+                        "text": "\n".join(lines),
+                        "_matched_codes": tuple(matched_codes),
+                    }
+                )
+
+        # 4. Exact error codes or error-hint message matches (slc004 + function_messages)
+        if "messages" in tables and len(passages) < max_passages and (err_pairs_q or (has_fts and ERROR_HINT_RE.search(term))):
+            msg_rows = []
+            matched_codes = []
+            if err_pairs_q:
+                for tp, mess in err_pairs_q[:4]:
+                    row = conn.execute(
+                        "SELECT tp, mess, dsc, lang, ver FROM messages WHERE tp = ? AND mess = ? ORDER BY CASE WHEN lang = 'SER' THEN 0 ELSE 1 END LIMIT 1",
+                        (tp, mess),
+                    ).fetchone()
+                    if row:
+                        msg_rows.append(dict(row))
+                        matched_codes.extend((f"{tp}:{mess}", mess))
+            elif has_fts:
+                # Extract clean error words (excluding common question words) for FTS5
+                err_tokens = [
+                    tok
+                    for tok in FTS_TOKEN_RE.findall(term)
+                    if len(tok) >= 4
+                    and tok.lower()
+                    not in {
+                        "zasto",
+                        "zašto",
+                        "kako",
+                        "mogu",
+                        "sistem",
+                        "greska",
+                        "greška",
+                        "poruka",
+                        "proverim",
+                        "dokument",
+                        "artikal",
+                        "treba",
+                        "nije",
+                        "kada",
+                        "imam",
+                    }
+                ]
+                if err_tokens:
+                    fts_expr = " OR ".join(f'"{t}"*' for t in err_tokens[:5])
+                    mids = _fts_ids(conn, "message", fts_expr, 3)
+                    for mid in mids:
+                        if ":" not in mid:
+                            continue
+                        tp, mess = mid.split(":", 1)
+                        row = conn.execute(
+                            "SELECT tp, mess, dsc, lang, ver FROM messages WHERE tp = ? AND mess = ? ORDER BY CASE WHEN lang = 'SER' THEN 0 ELSE 1 END LIMIT 1",
+                            (tp, mess),
+                        ).fetchone()
+                        if row:
+                            msg_rows.append(dict(row))
+                            matched_codes.append(mid)
+            if msg_rows:
+                lines = []
+                for mr in msg_rows[:3]:
+                    callers = []
+                    if "function_messages" in tables:
+                        crows = conn.execute(
+                            "SELECT DISTINCT form, schema, function_name FROM function_messages WHERE tp = ? AND mess = ? LIMIT 4",
+                            (mr["tp"], mr["mess"]),
+                        ).fetchall()
+                        callers = [f"{c['schema']}.{c['function_name']}" for c in crows]
+                    caller_txt = f" | javljaju: {', '.join(callers)}" if callers else ""
+                    lines.append(f"Poruka `{mr['tp']}:{mr['mess']}`: {mr['dsc']}{caller_txt}")
+                passages.append(
+                    {
+                        "id": f"sw3_lookup:messages:{','.join(matched_codes[:3])}",
+                        "kind": "source",
+                        "path": "sw3_lookup.sqlite",
+                        "line_start": 1,
+                        "line_end": len(lines),
+                        "section": "SW3 Poruke i greške (slc004 / mess.txt)",
+                        "scope": "sw3_lookup",
+                        "text": "\n".join(lines),
+                        "_matched_codes": tuple(matched_codes),
+                    }
+                )
+
+        return passages[:max_passages]
     finally:
         conn.close()

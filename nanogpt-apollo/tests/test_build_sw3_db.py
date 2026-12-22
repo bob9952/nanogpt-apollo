@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from apollo_rag.lookup import lookup_sw3  # noqa: E402
+from apollo_rag.lookup import lookup_evidence_passages, lookup_sw3  # noqa: E402
 from scripts.build_sw3_db import build_db  # noqa: E402
 from scripts.generate_g5_docs import generate_from_db  # noqa: E402
 
@@ -185,3 +185,66 @@ def test_build_sw3_db_fts5_lookup_and_docs(tmp_path):
     assert "LOV `wx_lit001_fgrp`" in md
     assert "Dokument nije u ravnoteži!" in md
     assert "fin.check_fin_status" in md
+
+    # Exact SW3 evidence injection for RAG /api/ask
+    p_doc = lookup_evidence_passages(db_path, "Sta je P04 dokument?")
+    assert len(p_doc) == 1
+    assert "P04" in p_doc[0]["text"]
+    assert "Račun dobavljača" in p_doc[0]["text"]
+    assert "P04_R" in p_doc[0]["text"]
+
+    p_form_tbl = lookup_evidence_passages(db_path, "Forma LIT001M001 i tabela CDC006")
+    assert len(p_form_tbl) == 2
+    assert "LIT001M001" in p_form_tbl[0]["text"]
+    assert "ZAGLAVLJE DOKUMENTA" in p_form_tbl[1]["text"]
+
+    p_err = lookup_evidence_passages(db_path, "Zasto javlja gresku APL:00123?")
+    assert len(p_err) == 1
+    assert "APL:00123" in p_err[0]["text"]
+    assert "p_wx_lit001m001p1.insert_data" in p_err[0]["text"]
+
+
+def test_grouped_citations_and_no_false_warning():
+    from types import SimpleNamespace
+
+    from apollo_rag.answers import answer_from_results, extract_citations
+
+    assert extract_citations("Koristite [P1, P2, P5] i [P3; P4].") == {"1", "2", "3", "4", "5"}
+    assert extract_citations("Tekst [nepoznat roditelj] i [P2].") == {"2"}
+    assert extract_citations("Samo [P1] bez grupe.") == {"1"}
+
+    fake_chat = SimpleNamespace(
+        num_predict=256,
+        num_ctx=4096,
+        generate=lambda prompt, system: iter(
+            [{"response": "Za prenos koristite I01 i LIN003D001 [P1, P2].", "done": True}]
+        ),
+    )
+    results = [
+        {
+            "id": "c1",
+            "kind": "manual",
+            "path": "manual.txt",
+            "line_start": 1,
+            "line_end": 2,
+            "text": "I01 prenos robe",
+            "search_focus": ["prenos"],
+        },
+        {
+            "id": "c2",
+            "kind": "manual",
+            "path": "manual.txt",
+            "line_start": 10,
+            "line_end": 12,
+            "text": "LIN003D001 stanje zaliha",
+            "search_focus": ["stanje"],
+        },
+    ]
+    status = answer_from_results(
+        "Prenos i stanje?",
+        results,
+        fake_chat,
+        search_focuses=("prenos", "stanje"),
+        routed=True,
+    )
+    assert status["warnings"] == []
