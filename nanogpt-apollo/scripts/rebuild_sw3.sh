@@ -16,6 +16,7 @@ COLLECTION="apollo-sw3-v8-bge-m3"
 SW3_DIR="$ROOT/data/private/sw3-forms-v2"
 DDL_DIR="${APOLLO_DDL_DIR:-$ROOT/data/inputs/sw3_ddl}"
 ERP_DIR="${APOLLO_ERP_DIR:-$ROOT/data/inputs/apollo-expanded-v6/erp}"
+HM_DIR="${APOLLO_HELPMANUAL_DIR:-$ROOT/data/inputs/helpmanual-md}"
 EMBED_MODEL="${APOLLO_EMBED_MODEL:-bge-m3:latest}"
 EMBED_DIM="${APOLLO_EMBED_DIM:-1024}"
 EMBED_PREFIX="${APOLLO_EMBED_PREFIX:-none}"
@@ -109,6 +110,15 @@ if [[ -d "$ROOT/docs/g5-modules" ]]; then
     manuals+=(--manual "/g5docs/$rel")
   done < <(find "$ROOT/docs/g5-modules" -type f -name '*.md' -print0 | sort -z)
 fi
+HM_MOUNT=()
+if [[ -d "$HM_DIR" ]]; then
+  HM_MOUNT=(-v "$HM_DIR:/hmdocs:ro")
+  while IFS= read -r -d '' f; do
+    [[ "$(basename "$f")" == "README.md" ]] && continue
+    rel="${f#"$HM_DIR/"}"
+    manuals+=(--manual "/hmdocs/$rel")
+  done < <(find "$HM_DIR" -type f -name '*.md' -print0 | sort -z)
+fi
 
 TMP_NAME="${CORPUS_NAME}.tmp.$$"
 CARD_MOUNT=()
@@ -124,6 +134,7 @@ APOLLO_CORPUS_DIR="$ROOT/data/private" docker compose run --rm \
   -v "$SW3_DIR/source:/sw3:ro" \
   "${CARD_MOUNT[@]}" \
   "${G5_MOUNT[@]}" \
+  "${HM_MOUNT[@]}" \
   -v "$ROOT/data/private:/prepared" \
   -v "$ROOT/.cache/huggingface:/tokenizer-cache" \
   assistant prepare "${manuals[@]}" \
