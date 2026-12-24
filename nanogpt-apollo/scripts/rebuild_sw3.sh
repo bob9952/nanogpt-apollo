@@ -17,6 +17,7 @@ SW3_DIR="$ROOT/data/private/sw3-forms-v2"
 DDL_DIR="${APOLLO_DDL_DIR:-$ROOT/data/inputs/sw3_ddl}"
 ERP_DIR="${APOLLO_ERP_DIR:-$ROOT/data/inputs/apollo-expanded-v6/erp}"
 HM_DIR="${APOLLO_HELPMANUAL_DIR:-$ROOT/data/inputs/helpmanual-md}"
+EMAIL_CARDS_DIR="${APOLLO_EMAIL_CARDS_DIR:-$ROOT/data/private/emails/qa-cards}"
 EMBED_MODEL="${APOLLO_EMBED_MODEL:-bge-m3:latest}"
 EMBED_DIM="${APOLLO_EMBED_DIM:-1024}"
 EMBED_PREFIX="${APOLLO_EMBED_PREFIX:-none}"
@@ -93,7 +94,11 @@ echo "==> [2/3] Preparing $CORPUS_NAME..."
 manuals=()
 for f in "$ERP_DIR"/*.txt; do
   [[ -f "$f" ]] || continue
-  manuals+=(--manual "/inputs/$(basename "$f")")
+  base="$(basename "$f")"
+  case "${base,,}" in
+    *lovcen*|*osiguranje*) continue ;;
+  esac
+  manuals+=(--manual "/inputs/$base")
 done
 if [[ -d "$ROOT/knowledge/support-cards" ]]; then
   for f in "$ROOT/knowledge/support-cards"/*.md; do
@@ -128,6 +133,15 @@ if [[ -d "$HM_DIR" ]]; then
     manuals+=(--manual "/hmdocs/$rel")
   done < <(find "$HM_DIR" -type f -name '*.md' -print0 | sort -z)
 fi
+EMAIL_CARDS_MOUNT=()
+if [[ -d "$EMAIL_CARDS_DIR" ]]; then
+  EMAIL_CARDS_MOUNT=(-v "$EMAIL_CARDS_DIR:/emailcards:ro")
+  while IFS= read -r -d '' f; do
+    [[ "$(basename "$f")" == "README.md" ]] && continue
+    rel="${f#"$EMAIL_CARDS_DIR/"}"
+    manuals+=(--manual "/emailcards/$rel")
+  done < <(find "$EMAIL_CARDS_DIR" -type f -name '*.md' -print0 | sort -z)
+fi
 
 TMP_NAME="${CORPUS_NAME}.tmp.$$"
 CARD_MOUNT=()
@@ -145,6 +159,7 @@ APOLLO_CORPUS_DIR="$ROOT/data/private" docker compose run --rm \
   "${G5_MOUNT[@]}" \
   "${G5_MANUAL_MOUNT[@]}" \
   "${HM_MOUNT[@]}" \
+  "${EMAIL_CARDS_MOUNT[@]}" \
   -v "$ROOT/data/private:/prepared" \
   -v "$ROOT/.cache/huggingface:/tokenizer-cache" \
   assistant prepare "${manuals[@]}" \

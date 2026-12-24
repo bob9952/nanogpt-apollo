@@ -16,6 +16,55 @@ FOLLOWUP_CUE_RE = re.compile(
     re.I,
 )
 
+EMAIL_GREETING_LINE_RE = re.compile(
+    r"^\s*(?:cao|zdravo|postovani|postovanje|dobar\s+dan|dobro\s+jutro|dobro\s+vece|"
+    r"pozdrav|hi|hello|dear)\b[^.?!\n]{0,40}[,!\-:]?\s*$",
+    re.I,
+)
+EMAIL_GREETING_PREFIX_RE = re.compile(
+    r"^\s*(?:cao|zdravo|postovani|postovanje|dobar\s+dan|dobro\s+jutro|dobro\s+vece|"
+    r"hi|hello|dear)\b(?:\s+\S+){0,3}\s*[,!]\s+",
+    re.I,
+)
+EMAIL_SIGNOFF_LINE_RE = re.compile(
+    r"^\s*(?:--\s*$|pozdrav[.,!\s]*$|srdacan\s+pozdrav|lep\s+pozdrav|veliki\s+pozdrav|"
+    r"hvala\s+unapred|best\s+regards|kind\s+regards|regards[.,!\s]*$|"
+    r"mozemo\s+(?:jos\s+)?da\s+se\s+cujemo)",
+    re.I,
+)
+
+
+def clean_pasted_email_query(query: str) -> str:
+    """Strip email greetings/sign-offs so pasted support emails don't spawn bogus search topics."""
+    raw = (query or "").strip()
+    if not raw:
+        return raw
+    kept: list[str] = []
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        folded = fold_text(stripped)
+        if not kept and EMAIL_GREETING_LINE_RE.match(folded):
+            continue
+        if kept and EMAIL_SIGNOFF_LINE_RE.match(folded):
+            break
+        kept.append(stripped)
+    cleaned = " ".join(kept).strip()
+    # Also strip inline greeting prefix when email was pasted on one line
+    if cleaned:
+        m = EMAIL_GREETING_PREFIX_RE.match(fold_text(cleaned))
+        if m:
+            cleaned = cleaned[m.end() :].strip()
+    # Strip trailing standalone sign-off sentence if pasted on one line
+    cleaned = re.sub(
+        r"\s*(?:Pozdrav|Srda[cč]an\s+pozdrav|Lep\s+pozdrav|Hvala\s+unapred)[.,!\s]*$",
+        "",
+        cleaned,
+        flags=re.I,
+    ).strip()
+    return cleaned if len(cleaned) >= 10 else raw
+
 
 def _dedup_upper(items) -> list[str]:
     seen: set[str] = set()

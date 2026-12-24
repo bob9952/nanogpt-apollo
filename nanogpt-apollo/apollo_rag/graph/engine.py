@@ -12,7 +12,7 @@ from ..lookup import lookup_evidence_passages
 from ..pack import DomainPackConfig, load_pack
 from ..retrieval import search
 from .memory import ThreadMemoryStore
-from .routing import choose_route, extract_entities, grade_results, needs_followup_condense
+from .routing import choose_route, clean_pasted_email_query, extract_entities, grade_results, needs_followup_condense
 from .state import ApolloGraphState
 
 CONDENSE_SYSTEM = (
@@ -119,7 +119,8 @@ def build_apollo_graph(
         }
 
     def analyze_node(state: ApolloGraphState) -> dict:
-        base_q = (state.get("search_query") or state.get("standalone_query") or state["query"]).strip()
+        raw_q = (state.get("search_query") or state.get("standalone_query") or state["query"]).strip()
+        base_q = clean_pasted_email_query(raw_q)
         entities = extract_entities(base_q)
         expanded = cfg.expand_query_terms(base_q)
         merged_entities = extract_entities(f"{base_q} {' '.join(expanded)}") if expanded else entities

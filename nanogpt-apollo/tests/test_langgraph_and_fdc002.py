@@ -115,6 +115,21 @@ def test_fdc002_and_uppercase_doc_lookup(tmp_path: Path):
 
 
 def test_routing_entities_followup_and_grading():
+    from apollo_rag.graph.routing import clean_pasted_email_query
+
+    pasted = (
+        "Cao Slobo,\n\n"
+        "Potrebno je da u dokument menadzeru kad formiramo I06 formira popisne liste "
+        "za vanbilansna osnovna sredstva 0091.\n\n"
+        "Mozemo jos da se cujemo ako treba dopuna.\n\n"
+        "Pozdrav."
+    )
+    cleaned = clean_pasted_email_query(pasted)
+    assert "Cao Slobo" not in cleaned
+    assert "Pozdrav" not in cleaned
+    assert "Mozemo jos" not in cleaned
+    assert "I06" in cleaned and "0091" in cleaned
+
     ent = extract_entities("Greška APL:00005 na formi FCM008M004 za dokument IF4 i tabelu FDC002")
     assert ent["forms"] == ["FCM008M004"]
     assert ent["errors"] == ["APL:00005"]
