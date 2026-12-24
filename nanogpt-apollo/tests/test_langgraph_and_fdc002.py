@@ -133,7 +133,13 @@ def test_routing_entities_followup_and_grading():
 
 
 def test_langgraph_single_turn_uses_one_llm_call(monkeypatch, tmp_path: Path):
+    seen_opts: list[dict] = []
+
     def fake_search(corpus, collection, query, ollama, **opts):
+        seen_opts.append(opts)
+        # Mirror retrieval.search()'s real subqueries guard
+        if opts.get("subqueries") and (opts.get("ranker") != "hybrid" or len(opts["subqueries"]) > 3):
+            raise ValueError("Supply up to three separate searches with --ranker hybrid")
         return {
             "results": [_make_passage("c1", "Zbirna faktura IF4 kreira se u formi CDC007D002 izborom otpremnica.")],
             "search_focuses": (),
@@ -159,6 +165,24 @@ def test_langgraph_single_turn_uses_one_llm_call(monkeypatch, tmp_path: Path):
     assert len(fast.calls) == 0
     assert "CDC007D002" in status["text"]
     assert status["warnings"] == []
+    # Default ranker is routed: must NOT pass subqueries even when glossary matched
+    assert seen_opts[0]["ranker"] == "routed"
+    assert seen_opts[0]["subqueries"] == ()
+
+    # With ranker="hybrid", glossary expansion IS passed as a subquery (capped at 3)
+    chat_h = FakeChatClient(["Zbirna faktura IF4 kreira se u formi CDC007D002 [P1]."])
+    status_h = ask_graph(
+        tmp_path,
+        "apollo-sw3-v13-bge-m3",
+        "Kako se kreira zbirna faktura?",
+        ollama=chat_h,
+        chat=chat_h,
+        fast_chat=fast,
+        ranker="hybrid",
+    )
+    assert status_h["engine"] == "langgraph"
+    assert seen_opts[1]["ranker"] == "hybrid"
+    assert 1 <= len(seen_opts[1]["subqueries"]) <= 3
 
 
 def test_langgraph_multiturn_memory_and_clear(monkeypatch, tmp_path: Path):

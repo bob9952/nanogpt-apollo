@@ -125,12 +125,18 @@ def build_apollo_graph(
         merged_entities = extract_entities(f"{base_q} {' '.join(expanded)}") if expanded else entities
         route = choose_route(base_q, merged_entities, lookup_available=has_lookup, ver=state.get("ver"))
 
-        # Pass glossary expansion codes as a focused subquery (or append gently) so hybrid search sees exact G5 codes
-        dyn_subqueries = list(subqueries)
-        if expanded:
-            expansion_subq = " ".join(expanded[:6])
-            if expansion_subq not in dyn_subqueries:
-                dyn_subqueries.append(expansion_subq)
+        # Only attach glossary expansion as a subquery when using --ranker hybrid
+        # (retrieval.search enforces subqueries only with ranker=="hybrid" and len<=3).
+        # In routed mode, expanded_terms still feed sw3_lookup.sqlite evidence injection.
+        if ranker == "hybrid":
+            dyn_subqueries = list(subqueries)
+            if expanded:
+                expansion_subq = " ".join(expanded[:6])
+                if expansion_subq not in dyn_subqueries:
+                    dyn_subqueries.append(expansion_subq)
+            effective_subqueries = tuple(dyn_subqueries[:3])
+        else:
+            effective_subqueries = ()
 
         trace = list(state.get("trace") or [])
         trace.append(f"route={route}")
@@ -140,7 +146,7 @@ def build_apollo_graph(
         return {
             "search_query": base_q,
             "expanded_terms": expanded,
-            "subqueries": tuple(dyn_subqueries),
+            "subqueries": effective_subqueries,
             "entities": merged_entities,
             "route": route,
             "trace": trace,
@@ -156,7 +162,7 @@ def build_apollo_graph(
             "top_k": top_k,
             "kind": kind,
             "ranker": ranker,
-            "subqueries": state.get("subqueries") or (),
+            "subqueries": tuple(state.get("subqueries") or ())[:3] if ranker == "hybrid" else (),
             "pack": cfg,
         }
         if chroma_host is not None:
