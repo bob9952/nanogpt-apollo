@@ -50,7 +50,10 @@ def _make_passage(pid: str, text: str, *, score: float = 0.04, vec: float = 0.72
 
 
 def test_pack_glossary_expansion_and_g5_scopes():
+    from apollo_rag.retrieval import _pack_cache_key
+
     pack = load_pack()
+    assert _pack_cache_key(pack)[0] == pack.domain_id
     scopes = pack.normalized_manual_scopes()
     assert scopes["07-07-finansije-glavna-knjiga-i-osnovna-sredstva.md"] == "zvanično uputstvo za Apollo G5"
     assert scopes["10-10-resavanje-cestih-gresaka-i-poruka-sistema.md"] == "zvanično uputstvo za Apollo G5"

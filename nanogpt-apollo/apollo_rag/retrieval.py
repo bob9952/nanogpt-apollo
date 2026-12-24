@@ -40,7 +40,7 @@ def clear_retrieval_cache() -> None:
 
 
 def _pack_cache_key(cfg: DomainPackConfig) -> tuple:
-    return (cfg.name, cfg.version, cfg.retrieval.code_pattern)
+    return (cfg.domain_id, cfg.version, cfg.retrieval.code_pattern)
 
 
 def _get_routed_index(chunks: dict, cfg: DomainPackConfig, cache_key: tuple | None) -> dict:
