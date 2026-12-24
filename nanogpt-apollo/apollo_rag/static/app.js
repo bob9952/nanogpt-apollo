@@ -9,13 +9,45 @@ const lookupInput = document.getElementById('lookupInput');
 const lookupResults = document.getElementById('lookupResults');
 const verWrap = document.getElementById('verWrap');
 const verSelect = document.getElementById('verSelect');
+const newChatBtn = document.getElementById('newChatBtn');
 let appMeta = {};
+
+function makeThreadId() {
+  return 'thr_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+}
+
+let threadId = sessionStorage.getItem('apollo_thread_id');
+if (!threadId) {
+  threadId = makeThreadId();
+  sessionStorage.setItem('apollo_thread_id', threadId);
+}
+
+if (newChatBtn) {
+  newChatBtn.addEventListener('click', async () => {
+    const oldId = threadId;
+    threadId = makeThreadId();
+    sessionStorage.setItem('apollo_thread_id', threadId);
+    historyEl.innerHTML = '';
+    queryEl.value = '';
+    queryEl.focus();
+    try {
+      await fetch('./api/thread/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ thread_id: oldId }),
+      });
+    } catch (_) {
+      // ignore network error on reset
+    }
+  });
+}
 
 fetch('./api/health')
   .then(r => r.json())
   .then(d => {
     appMeta = d;
-    statusEl.textContent = `${d.model} · ${d.collection} · ${d.ranker}`;
+    const eng = d.engine ? ` · ${d.engine}` : '';
+    statusEl.textContent = `${d.model} · ${d.collection} · ${d.ranker}${eng}`;
     if (d.lookup_available) lookupPanel.hidden = false;
     if (Array.isArray(d.versions) && d.versions.length && verSelect && verWrap) {
       d.versions.forEach(v => {
@@ -69,7 +101,8 @@ formEl.addEventListener('submit', async e => {
 
   try {
     const selectedVer = verSelect ? verSelect.value : '';
-    const askPayload = selectedVer ? { query: q, ver: selectedVer } : { query: q };
+    const askPayload = { query: q, thread_id: threadId };
+    if (selectedVer) askPayload.ver = selectedVer;
     const res = await fetch('./api/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -81,7 +114,13 @@ formEl.addEventListener('submit', async e => {
     const warnings = (data.warnings || []).map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('');
     const err = data.error ? `<div class="err">Greška: ${esc(data.error)}</div>` : '';
     const t = data.timings || {};
-    const timing = `Pretraga: ${(t.retrieval_seconds || 0).toFixed(2)}s · Ukupno: ${(t.total_seconds || 0).toFixed(2)}s`;
+    const traceInfo = data.engine === 'langgraph'
+      ? ` · langgraph (${data.llm_calls || 1} LLM${data.retries ? ', retry=' + data.retries : ''}${data.route ? ', ' + data.route : ''})`
+      : '';
+    const timing = `Pretraga: ${(t.retrieval_seconds || 0).toFixed(2)}s · Ukupno: ${(t.total_seconds || 0).toFixed(2)}s${traceInfo}`;
+    const rewrittenNote = (data.standalone_query && data.standalone_query !== q)
+      ? `<div class="meta">Kontekstualni upit: ${esc(data.standalone_query)}</div>`
+      : '';
     const srcs = (data.sources || []).map(s => `
       <div class="src-item">
         <div class="src-head">[${esc(s.citation)}] ${esc(s.path)}:${esc(s.line_start)}-${esc(s.line_end)} ${s.section ? '· ' + esc(s.section) : ''}</div>
@@ -90,6 +129,7 @@ formEl.addEventListener('submit', async e => {
 
     card.innerHTML = `
       <div class="q">${esc(q)}</div>
+      ${rewrittenNote}
       <div class="ans">${esc(data.answer || '(nema odgovora)')}</div>
       ${warnings}${err}
       <div class="timing">${timing}</div>
@@ -166,7 +206,9 @@ lookupForm.addEventListener('submit', async e => {
       parts.push(`<div class="lookup-group"><h3>Tipovi dokumenata CDC001 (${data.doc_types.length})</h3>` +
         data.doc_types.map(d => {
           const modes = (d.modes || []).map(m => `${esc(m.docmode)}${m.genproc ? ' → ' + esc(m.genproc) : ''}${m.doc_c ? ' (storno: ' + esc(m.doc_c) + ')' : ''}`).join(', ');
-          return `<div class="lookup-row"><code>${esc(d.doc)}</code> — <strong>${esc(d.dsc)}</strong> (tip=${esc(d.doctyp)}, nalog=${esc(d.fjrn || '—')})${modes ? ' · procesi: ' + modes : ''}</div>`;
+          const f2 = (d.fdc002 || []).map(r => `POSFIN=${r.posfin} ${esc(r.side)} LACC=${esc(r.lacc || '(zaliha)')} CURR=${esc(r.stamcurr || '')}${r.stif && r.stif !== '1' ? ' [STIF: ' + esc(r.stif) + ']' : ''}`).join('\n');
+          const f2Html = f2 ? `<details><summary>FDC002 šema knjiženja (${d.fdc002.length} stavki)</summary><pre class="sql-pre">${f2}</pre></details>` : '';
+          return `<div class="lookup-row"><code>${esc(d.doc)}</code> — <strong>${esc(d.dsc)}</strong> (tip=${esc(d.doctyp)}, nalog=${esc(d.fjrn || '—')})${modes ? ' · procesi: ' + modes : ''}${f2Html}</div>`;
         }).join('') +
         '</div>');
     }

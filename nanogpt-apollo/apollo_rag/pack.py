@@ -49,6 +49,7 @@ class RetrievalPackConfig(BaseModel):
 
     word_aliases: dict[str, list[str]] = Field(default_factory=dict)
     routing_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    query_expansions: dict[str, list[str]] = Field(default_factory=dict)
     ignored_words: list[str] = Field(default_factory=list)
     routing_stopwords: list[str] = Field(default_factory=list)
     code_pattern: str = r"[a-z]{2,}[0-9]{2,}[a-z][0-9]{2,}"
@@ -111,6 +112,32 @@ class DomainPackConfig(BaseModel):
 
     def normalized_manual_scopes(self) -> dict[str, str]:
         return {name.casefold(): scope for name, scope in self.retrieval.manual_scopes.items()}
+
+    def expand_query_terms(self, query: str) -> list[str]:
+        """Deterministically expand Serbian ERP phrases/synonyms into exact G5 form/doc/error codes."""
+        if not query or not self.retrieval.query_expansions:
+            return []
+        from .text import fold_text
+
+        folded_q = f" {fold_text(query).lower()} "
+        upper_q = query.upper()
+        added: list[str] = []
+        seen: set[str] = set()
+        for trigger, expansions in self.retrieval.query_expansions.items():
+            trig_fold = fold_text(trigger).lower().strip()
+            if not trig_fold:
+                continue
+            if re.search(rf"(?<!\w){re.escape(trig_fold)}", folded_q):
+                for item in expansions:
+                    clean = item.strip()
+                    key = clean.upper()
+                    if not clean or key in seen:
+                        continue
+                    if re.search(rf"(?<!\w){re.escape(key)}(?!\w)", upper_q):
+                        continue
+                    seen.add(key)
+                    added.append(clean)
+        return added
 
 
 def empty_pack() -> DomainPackConfig:

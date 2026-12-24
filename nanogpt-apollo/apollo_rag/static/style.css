@@ -46,6 +46,17 @@ header h1 { margin: 0; font-size: 1.25rem; font-weight: 600; }
   padding: 3px 8px;
   font: inherit;
 }
+.ghost-btn {
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.ghost-btn:hover { color: var(--text); border-color: var(--accent); }
 .meta { font-size: 0.82rem; color: var(--muted); }
 
 .examples { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }

@@ -422,6 +422,49 @@ Dokument / Proces
  SGNQUANT1=NO (bez ručne količine), STAMCURR1=prazno; knjiženje vrši p_wx_cdc006m200p2.populate_fcm010_1
  SUM:CDC010.AMCURR.9 i SUM:CDC010.AMHOME.9 (sabira POSFIN=9 umesto 10!); SGNBCKPOST=NO (rasknjižava se kroz CDC006M200).
 
+### 5a. Stvarne FDC002 šeme knjiženja po POSFIN stavkama (primeri iz baze)
+
+U tabeli FDC002 (tab Osnovne finansijske stavke) definišu se konkretni redovi knjiženja (POSFIN) za svaku robnu stavku. Posebna pravila u koloni Konto (LACC) su: (a) S0, S03, S04, S06, S07, S08, S21, S33 sa stranom BD/BC su pomoćni obračunski redovi (služe za međuzbir rabata i poreske osnovice i ne ulaze u glavnu knjigu); (b) prazno polje LACC (NULL) znači da sistem automatski povlači konto zaliha artikla iz LIN003 / LIN001M001; (c) dinamički izraz poput :LIT002.LACC2 ili :CDC007.STAT2 čita konto sa samog artikla ili stavke dokumenta.
+
+Dokument / Proces
+ Ključni POSFIN redovi (SIDE / LACC)
+ Uslov (STIF) i formula iznosa (STAMCURR)
+ 
+ 
+ IF4 / S2 (Izlazna / zbirna faktura)
+ POSFIN 1 (D, S06), POSFIN 2–3 (BD, S04/S03 rabati), POSFIN 4 (D, S07 neto osnovica), POSFIN 6 (C, 470000 / 4710 PDV)
+ POSFIN 1: :CDC007.AMUNCURR*:CDC007.QUANT; POSFIN 4: :POSFIN.AMCURR.1 - :POSFIN.AMCURR.2 - :POSFIN.AMCURR.3; POSFIN 6: po :LIT002.TAXGRP množi osnovicu sa (:CSS005.PRC.0010/100).
+ 
+ 
+ UF1 / FIN (Ulazna faktura sa prijemnicom)
+ POSFIN 1 (C, S06), POSFIN 2–3 (BC, S03/S04 popusti), POSFIN 4 (D, S07 neto), POSFIN 5 (D, LACC=prazno -> konto zaliha)
+ Kada je :LIT002.STATC='YES' (vodi zalihe), POSFIN 5 duguje konto zaliha iz LIN003/LIN001M001 uvećan za srazmerni zavisni trošak.
+ 
+ 
+ I02 / I01 (Međumagacinski prenos)
+ POSFIN 1 (C, LACC=prazno) i POSFIN 1 (D, LACC=prazno)
+ STAMCURR = :CDC007.AMSTCHOME * :CDC007.QUANT — potražuje konto zaliha otpremnog magacina (CENTR_SRC), a duguje konto zaliha prijemnog magacina (CENTR_DEST).
+ 
+ 
+ INV / INV (Investicije iz magacina)
+ POSFIN 1 (C, LACC=prazno) -> POSFIN 2 (D, LACC=027310)
+ POSFIN 1 razdužuje konto zaliha magacina po :CDC007.AMSTCHOME*:CDC007.QUANT, a POSFIN 2 zadužuje konto investicija u toku 027310 (:POSFIN.AMHOME.1).
+ 
+ 
+ AD / FIN (Rashodovanje osnovnog sredstva)
+ POSFIN 1 (D, :LIT002.LACC3), POSFIN 2 (C, :LIT002.LACC2), POSFIN 3 (D, 57010)
+ Zatvara ispravku vrednosti (:LIT002.LACC3) i nabavnu vrednost (:LIT002.LACC2), a neotpisanu razliku (:CDC010.AMCURR.2-:CDC010.AMCURR.1) knjiži na trošak rashoda 57010.
+ 
+ 
+ OSR1 / OSR1 (Podela osnovnog sredstva)
+ POSFIN 1 (D, :LIT002.LACC2), POSFIN 3 (D, S0), POSFIN 4 (C, :LIT002.LACC3)
+ Preknjižava srazmerni deo nabavne vrednosti i akumulirane amortizacije sa izvornog na podeljena osnovna sredstva.
+ 
+ 
+ JE / FIN i KR / FIN (Nalog GK i Kursne razlike)
+ POSFIN 1 (D, :CDC007.STAT2) i POSFIN 1 (C, :CDC007.STAT2)
+ Konto se čita direktno iz polja stavke (:CDC007.STAT2): kada je AMDEBC!=0 knjiži Duguje, a kada je AMCREC!=0 knjiži Potražuje.
+
 ### 6. Kako dijagnostikovati grešku u formiranju dokumenta
 
 1. Proverite koji je red iz FDC001 aktivan za datum dokumenta (najveći DTPATTERN <= DTDOC za taj DOC i DOCMODE).

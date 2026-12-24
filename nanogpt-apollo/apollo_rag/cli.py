@@ -7,6 +7,7 @@ from pathlib import Path
 from .answers import ask, print_answer_details
 from .chroma import chroma_errors, connect
 from .evaluation import evaluate, load_cases
+from .graph import ThreadMemoryStore, ask_graph
 from .index import build_index
 from .ollama import (
     CHAT_MODEL,
@@ -90,6 +91,11 @@ def _build_parser():
                 help="optional OpenAI-compatible chat base URL (e.g. Gemini API or Modal vLLM)",
             )
             command.add_argument(
+                "--fast-model",
+                default=os.environ.get("APOLLO_FAST_MODEL", ""),
+                help="optional cheaper/faster helper chat model for follow-up condensing and query rewrite",
+            )
+            command.add_argument(
                 "--num-ctx",
                 type=int,
                 default=os.environ.get("APOLLO_NUM_CTX", str(NUM_CTX)),
@@ -97,6 +103,13 @@ def _build_parser():
             )
             command.add_argument(
                 "--num-predict", type=int, default=NUM_PREDICT, help=f"max generated tokens (default {NUM_PREDICT})"
+            )
+        if name in {"ask", "serve"}:
+            command.add_argument(
+                "--engine",
+                choices=("single", "langgraph"),
+                default=os.environ.get("APOLLO_ENGINE", "single"),
+                help="orchestration engine: 'single' (classic single-pass) or 'langgraph' (stateful + 1-retry + memory)",
             )
         if name == "doctor":
             continue
@@ -129,6 +142,12 @@ def _build_parser():
                 default=Path(os.environ["APOLLO_LOOKUP_DB"]) if os.environ.get("APOLLO_LOOKUP_DB") else None,
                 help="optional path to sw3_lookup.sqlite for exact form/menu/SQL lookup in Web UI",
             )
+            command.add_argument(
+                "--threads-db",
+                type=Path,
+                default=Path(os.environ["APOLLO_THREADS_DB"]) if os.environ.get("APOLLO_THREADS_DB") else None,
+                help="optional SQLite path for LangGraph multi-turn conversation memory",
+            )
         elif name == "evaluate":
             command.add_argument("--cases", type=Path, required=True)
             command.add_argument(
@@ -150,6 +169,21 @@ def _build_parser():
                 help="minimum seconds between answer generation calls (e.g. 4.5 for 15 RPM)",
             )
         else:
+            if name == "ask":
+                command.add_argument(
+                    "--lookup-db",
+                    type=Path,
+                    default=Path(os.environ["APOLLO_LOOKUP_DB"]) if os.environ.get("APOLLO_LOOKUP_DB") else None,
+                    help="optional path to sw3_lookup.sqlite for exact form/menu/SQL lookup",
+                )
+                command.add_argument("--ver", default=None, help="optional company/menu version filter (e.g. TEKO)")
+                command.add_argument("--thread-id", default=None, help="optional conversation thread ID for follow-ups")
+                command.add_argument(
+                    "--threads-db",
+                    type=Path,
+                    default=Path(os.environ["APOLLO_THREADS_DB"]) if os.environ.get("APOLLO_THREADS_DB") else None,
+                    help="optional SQLite path for LangGraph multi-turn memory",
+                )
             command.add_argument("query")
             command.add_argument(
                 "--subquery",
@@ -165,6 +199,7 @@ def _make_clients(args):
     endpoint = args.pop("ollama_url")
     embed_url = args.pop("embed_url", "").strip()
     chat_url = args.pop("chat_url", "").strip()
+    fast_model = args.pop("fast_model", "").strip()
     chat_model = args.pop("model", CHAT_MODEL)
     embed_model = args.pop("embed_model", EMBED_MODEL)
     dimension = args.pop("embed_dim", DIMENSION)
@@ -199,7 +234,12 @@ def _make_clients(args):
         if chat_url
         else None
     )
-    return ollama, embedder, chat_client, chat_model
+    fast_chat_client = (
+        OpenAIChat(chat_url, chat_model=fast_model, api_key=api_key, num_ctx=num_ctx, num_predict=min(256, num_predict))
+        if (chat_url and fast_model and fast_model != chat_model)
+        else None
+    )
+    return ollama, embedder, chat_client, fast_chat_client, chat_model
 
 
 def main(argv=None):
@@ -214,7 +254,7 @@ def main(argv=None):
 
         pack_arg = args.pop("pack", None)
         pack = load_pack(pack_arg) if operation in {"search", "ask", "serve", "evaluate"} else None
-        ollama, embedder, chat_client, chat_model = _make_clients(args)
+        ollama, embedder, chat_client, fast_chat_client, chat_model = _make_clients(args)
         try:
             if operation == "doctor":
                 with chroma_errors():
@@ -261,19 +301,52 @@ def main(argv=None):
                     )
                 host = args.pop("host")
                 port = args.pop("port")
-                serve(host, port, {**args, "ollama": embedder, "chat": chat_client, "pack": pack})
+                threads_db = args.pop("threads_db", None)
+                engine = args.get("engine", "single")
+                mem_store = None
+                if engine == "langgraph":
+                    default_tdb = threads_db or Path(args["feedback_log"]).with_name("threads.sqlite")
+                    mem_store = ThreadMemoryStore(default_tdb)
+                serve(
+                    host,
+                    port,
+                    {
+                        **args,
+                        "ollama": embedder,
+                        "chat": chat_client,
+                        "fast_chat": fast_chat_client,
+                        "memory_store": mem_store,
+                        "pack": pack,
+                    },
+                )
             elif operation == "ask":
                 if chat_client is None and chat_model not in ollama.models():
                     raise ValueError(
                         "Chat model is missing or remote; use a local tag from ollama list or set --chat-url"
                     )
-                status = ask(
-                    ollama=embedder,
-                    chat=chat_client,
-                    pack=pack,
-                    on_text=lambda text: print(text, end="", flush=True),
-                    **args,
-                )
+                engine = args.pop("engine", "single")
+                thread_id = args.pop("thread_id", None)
+                threads_db = args.pop("threads_db", None)
+                if engine == "langgraph":
+                    mem_store = ThreadMemoryStore(threads_db) if (thread_id or threads_db) else None
+                    status = ask_graph(
+                        ollama=embedder,
+                        chat=chat_client,
+                        fast_chat=fast_chat_client,
+                        pack=pack,
+                        thread_id=thread_id,
+                        memory_store=mem_store,
+                        on_text=lambda text: print(text, end="", flush=True),
+                        **args,
+                    )
+                else:
+                    status = ask(
+                        ollama=embedder,
+                        chat=chat_client,
+                        pack=pack,
+                        on_text=lambda text: print(text, end="", flush=True),
+                        **args,
+                    )
                 print_answer_details(status)
                 if status["error"]:
                     raise RuntimeError(status["error"])
@@ -299,6 +372,8 @@ def main(argv=None):
                 embedder.client.close()
             if chat_client is not None:
                 chat_client.client.close()
+            if fast_chat_client is not None:
+                fast_chat_client.client.close()
     except (OSError, ValueError, RuntimeError):
         error = sys.exc_info()[1]
         if isinstance(error, ValueError | RuntimeError):

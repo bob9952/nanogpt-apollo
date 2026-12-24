@@ -130,6 +130,16 @@ retrieval:
     override: [izuzetak, poseban, posebna, posebnom, specific]
 
   manual_scopes:
+    "01-01-opste-uputstvo-i-rad-u-apollo-g5.md": "zvanično uputstvo za Apollo G5"
+    "02-02-sifarnici-i-administracija-sistema.md": "zvanično uputstvo za Apollo G5"
+    "03-03-artikli-magacinsko-poslovanje-i-dokument-menadzer.md": "zvanično uputstvo za Apollo G5"
+    "04-04-nabavka-p01-p03-p04-p05-uf.md": "zvanično uputstvo za Apollo G5"
+    "05-05-prodaja-fakturisanje-i-e-fakture-s1-s2-if4-co-sef.md": "zvanično uputstvo za Apollo G5"
+    "06-06-proizvodnja-i-sastavnice-bom-pr02-pr03-pr07-pr10.md": "zvanično uputstvo za Apollo G5"
+    "07-07-finansije-glavna-knjiga-i-osnovna-sredstva.md": "zvanično uputstvo za Apollo G5"
+    "08-08-plate-i-kadrovi-sal.md": "zvanično uputstvo za Apollo G5"
+    "09-09-crm-dms-delovodnik-i-transport.md": "zvanično uputstvo za Apollo G5"
+    "10-10-resavanje-cestih-gresaka-i-poruka-sistema.md": "zvanično uputstvo za Apollo G5"
     "apollo g4 erp users guide v2.txt": "opšte uputstvo za G4"
     "specification of app english.txt": "opšta specifikacija"
     "cela dokumentacija.txt": "objedinjeno uputstvo za G4"
@@ -142,6 +152,67 @@ retrieval:
     "pravilnik o kontnom okviru.txt": "propis o kontnom okviru"
     "privredni-savetnik-2015-02-ocr.txt": "stručni članak iz 2015."
     "privredni-savetnik-2022-05-e-fakturisanje.txt": "stručni članak iz 2022."
+
+  query_expansions:
+    "zbirna faktura": ["IF4", "CDC007D002"]
+    "izlazna faktura bez otpremnice": ["IF4", "CDC006M004"]
+    "otpremnic": ["S06", "CDC007D002"]
+    "prodajni nalog": ["S04", "CDC006M004"]
+    "prijemnic": ["P05", "CDC007D002"]
+    "porudzbenic": ["P03", "CDC006M004"]
+    "zahtev za nabavku": ["P01", "P02U", "CDC006M004"]
+    "knjizno odobrenj": ["CO", "KOD4", "CDC007D002"]
+    "knjiznih odobrenj": ["CO", "KOD4", "CDC007D002"]
+    "avansna faktura": ["IFAFIN", "KODAFIN", "CDC006M004"]
+    "avans dobavljac": ["PP", "PN", "PN1"]
+    "zavisni tros": ["P8ZT", "P8ZT1", "PUR81"]
+    "kursn": ["KR", "KRZAT", "CSS011M001"]
+    "nbs": ["CSS029D003", "CSS011M001"]
+    "podela osnovnog sredstva": ["OSR1", "CDC006M004"]
+    "rashodovanje osnovnog sredstva": ["AD", "CDC006M004"]
+    "rashod os": ["AD", "CDC006M004"]
+    "amortizacij": ["FAS001M001", "FAS004M001"]
+    "otpis robe": ["O1", "O3", "O4", "CDC006M004"]
+    "rastur": ["O1", "CDC006M004"]
+    "popis": ["I06", "I07", "I10", "CDC006M004"]
+    "prenos robe": ["I01", "I02", "TB", "CDC006M004"]
+    "medjumagacinski": ["I01", "I02", "TB", "CDC006M004"]
+    "stanje zaliha": ["LIN003D001", "LIN004D003"]
+    "robna kartica": ["LIN003D001", "LIN003D003"]
+    "cardex": ["LIN003D003"]
+    "konto zaliha": ["LIN001M001", "LIT002M001"]
+    "konta zaliha": ["LIN001M001", "LIT002M001"]
+    "otvorene stavke": ["FCM012M001", "FCM029M001"]
+    "zatvaranje stavki": ["FCM012M001"]
+    "uparivanje": ["FCM029M001", "PN1"]
+    "upit u glavnu knjigu": ["FCM012D003"]
+    "bruto bilans": ["FCM012D010", "FCM010R001"]
+    "izvod": ["CDC006M200", "FCM028D001"]
+    "nalog za prenos": ["FCM030M004"]
+    "virman": ["FCM030M004", "FCM030P001"]
+    "nalog je": ["JE", "CDC006M004"]
+    "kredit kontrola": ["LPK001D002"]
+    "kreditni limit": ["LPK001D002"]
+    "rabat": ["FCM009M003", "IMP001M001"]
+    "cenovnik": ["FCM009M001"]
+    "efaktur": ["CDC006D003"]
+    "e-faktur": ["CDC006D003"]
+    "sef": ["CDC006D003"]
+    "fiskal": ["CDC006D002", "CDC006D003"]
+    "ravnotez": ["APL:00005", "FCM008M004"]
+    "brojac": ["APL:CDC001", "CSS018M001"]
+    "zabranjen period": ["APL:CDC026", "CCM005M001"]
+    "autorizacij": ["CSS043M001", "CSS023M001"]
+    "prava pristupa": ["CSS043M001", "SCM002U001"]
+    "sastavnic": ["LIT006M001", "PR02", "PR03"]
+    "radni nalog": ["PR03", "PR07", "PR10"]
+    "obracun zarad": ["SAL001M002", "SAL014M001"]
+    "obracun plat": ["SAL001M002", "SAL014M001"]
+    "delovodnik": ["UKA003M002"]
+    "utuzenj": ["CRM003M001", "CRM003M002"]
+    "poslovne prilike": ["CRM001M001"]
+    "model formiranja": ["FDC001M001"]
+    "sema knjizenja": ["FDC001M001"]
 
   niche_domains:
     insurance: '\b(?:polis[aeuoi]\w*|osiguranj\w*|kasko\w*|osiguranik\w*|stet[aeu]\b)'

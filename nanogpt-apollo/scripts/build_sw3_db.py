@@ -615,6 +615,20 @@ CREATE TABLE cdc012 (
     docmode TEXT
 );
 
+CREATE TABLE fdc002_rules (
+    doc TEXT,
+    docmode TEXT,
+    dtpattern TEXT,
+    posfin INTEGER,
+    side TEXT,
+    lacc TEXT,
+    stif TEXT,
+    stambase TEXT,
+    stamcurr TEXT,
+    sgnitem TEXT,
+    note TEXT
+);
+
 CREATE VIRTUAL TABLE sw3_fts USING fts5(
     entity_type UNINDEXED,
     entity_id UNINDEXED,
@@ -645,7 +659,73 @@ CREATE INDEX idx_fnmsgs_mess ON function_messages(mess);
 CREATE INDEX idx_calls_caller ON call_edges(caller_schema, caller_fn);
 CREATE INDEX idx_calls_callee ON call_edges(callee_schema, callee_fn);
 CREATE INDEX idx_docmodes_doc ON doc_modes(doc);
+CREATE INDEX idx_fdc002_doc ON fdc002_rules(doc, docmode, dtpattern);
 """
+
+
+def load_fdc002_rows(metadata_dir: Path) -> list[tuple]:
+    path = find_optional(metadata_dir, ("fdc002*.json", "fdc002*.txt"))
+    raw_rows = load_any_rows(path)
+    out = []
+    for r in raw_rows:
+        doc = (r.get("doc") or "").strip().upper()
+        if not doc:
+            continue
+        try:
+            posfin = int(r.get("posfin") or 0)
+        except (TypeError, ValueError):
+            posfin = 0
+        note = (r.get("noteamcurr") or r.get("notestif") or r.get("noteambase") or "").strip()
+        out.append(
+            (
+                doc,
+                (r.get("docmode") or "").strip().upper(),
+                (r.get("dtpattern") or "").strip()[:10],
+                posfin,
+                (r.get("side") or "").strip().upper(),
+                (r.get("lacc") or "").strip(),
+                (r.get("stif") or "").strip(),
+                (r.get("stambase") or "").strip(),
+                (r.get("stamcurr") or "").strip(),
+                (r.get("sgnitem") or "").strip().upper(),
+                note,
+            )
+        )
+    return out
+
+
+def update_fdc002_in_existing_db(output_db: Path, metadata_dir: Path) -> int:
+    """Incrementally populate or refresh `fdc002_rules` in an existing sw3_lookup.sqlite."""
+    if not output_db.is_file():
+        raise FileNotFoundError(f"Lookup DB not found: {output_db}")
+    fdc002_tuples = load_fdc002_rows(metadata_dir)
+    conn = sqlite3.connect(output_db)
+    try:
+        conn.execute("DROP TABLE IF EXISTS fdc002_rules")
+        conn.execute(
+            """
+            CREATE TABLE fdc002_rules (
+                doc TEXT,
+                docmode TEXT,
+                dtpattern TEXT,
+                posfin INTEGER,
+                side TEXT,
+                lacc TEXT,
+                stif TEXT,
+                stambase TEXT,
+                stamcurr TEXT,
+                sgnitem TEXT,
+                note TEXT
+            )
+            """
+        )
+        conn.executemany("INSERT INTO fdc002_rules VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", fdc002_tuples)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_fdc002_doc ON fdc002_rules(doc, docmode, dtpattern)")
+        conn.execute("INSERT OR REPLACE INTO db_meta VALUES ('fdc002_rules', ?)", (json.dumps(len(fdc002_tuples)),))
+        conn.commit()
+    finally:
+        conn.close()
+    return len(fdc002_tuples)
 
 
 def build_db(
@@ -1031,6 +1111,9 @@ def build_db(
             if r.get("docgrp") or r.get("doc")
         ],
     )
+    fdc002_tuples = load_fdc002_rows(metadata_dir)
+    if fdc002_tuples:
+        conn.executemany("INSERT INTO fdc002_rules VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", fdc002_tuples)
 
     # Forms summary table
     g5_forms = sorted(set(form_masters) | set(form_blocks))
@@ -1161,6 +1244,7 @@ def build_db(
         "doc_types": len(cdc001_rows),
         "doc_modes": len(cdc002_rows),
         "processes": len(cdc013_rows),
+        "fdc002_rules": len(fdc002_tuples),
         "fts_documents": len(fts_rows),
     }
     conn.executemany("INSERT INTO db_meta VALUES (?, ?)", [(k, json.dumps(v)) for k, v in stats.items()])
@@ -1180,7 +1264,16 @@ def main(argv=None):
     parser.add_argument("--ver", default="TEKO", help="Version chain for menu breadcrumbs (default: TEKO)")
     parser.add_argument("--snapshot-id", default="sw3_07122026")
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument(
+        "--update-fdc002-only",
+        action="store_true",
+        help="Fast incremental update of fdc002_rules in an existing sw3_lookup.sqlite",
+    )
     args = parser.parse_args(argv)
+    if args.update_fdc002_only:
+        cnt = update_fdc002_in_existing_db(args.output.resolve(), args.metadata_dir.resolve())
+        print(f"Updated fdc002_rules in {args.output.resolve()}: {cnt} posting rules loaded.")
+        return
     stats = build_db(
         args.ddl_dir.resolve(),
         args.metadata_dir.resolve(),

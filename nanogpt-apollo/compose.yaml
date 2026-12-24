@@ -50,11 +50,14 @@ services:
       APOLLO_NUM_CTX: ${APOLLO_NUM_CTX:-8192}
       APOLLO_CHAT_URL: ${APOLLO_CHAT_URL:-}
       APOLLO_CHAT_MODEL: ${APOLLO_CHAT_MODEL:-gemini-3.5-flash-lite}
+      APOLLO_FAST_MODEL: ${APOLLO_FAST_MODEL:-}
+      APOLLO_ENGINE: ${APOLLO_ENGINE:-langgraph}
       APOLLO_CHAT_API_KEY: ${APOLLO_CHAT_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       APOLLO_WEB_HOST: ${APOLLO_WEB_HOST:-127.0.0.1}
       APOLLO_WEB_PORT: ${APOLLO_WEB_PORT:-8787}
       APOLLO_FEEDBACK_LOG: /feedback/feedback.jsonl
+      APOLLO_THREADS_DB: ${APOLLO_THREADS_DB:-/feedback/threads.sqlite}
       APOLLO_LOOKUP_DB: ${APOLLO_LOOKUP_DB:-/feedback/sw3-forms-v2/sw3_lookup.sqlite}
       NO_PROXY: "*"
       no_proxy: "*"

@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .answers import ask
+from .graph import ask_graph
 from .lookup import list_menu_versions, lookup_sw3
 
 MAX_BODY_BYTES = 65536
@@ -34,8 +35,10 @@ def append_feedback(log_path, record, lock):
             stream.write(line)
 
 
-def make_handler(config, *, ask_fn=ask):
+def make_handler(config, *, ask_fn=None):
     lock = threading.Lock()
+    engine = config.get("engine", "single")
+    active_ask_fn = ask_fn if ask_fn is not None else (ask_graph if engine == "langgraph" else ask)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -83,6 +86,8 @@ def make_handler(config, *, ask_fn=ask):
                         "ranker": config["ranker"],
                         "kind": config["kind"],
                         "model": config["chat"].chat_model if config.get("chat") else config["ollama"].chat_model,
+                        "fast_model": config["fast_chat"].chat_model if config.get("fast_chat") else None,
+                        "engine": engine,
                         "lookup_available": has_lookup,
                         "versions": list_menu_versions(lookup_db) if has_lookup else [],
                     },
@@ -116,6 +121,7 @@ def make_handler(config, *, ask_fn=ask):
             if path == "/api/ask":
                 query = str(body.get("query") or "").strip()
                 ver = str(body.get("ver") or "").strip() or None
+                thread_id = str(body.get("thread_id") or "").strip() or None
                 if not query:
                     self.send_json(400, {"error": "Query is required"})
                     return
@@ -136,7 +142,11 @@ def make_handler(config, *, ask_fn=ask):
                     )
                     if ver:
                         ask_kwargs["ver"] = ver
-                    status = ask_fn(**ask_kwargs)
+                    if engine == "langgraph" and ask_fn is None:
+                        ask_kwargs["thread_id"] = thread_id
+                        ask_kwargs["fast_chat"] = config.get("fast_chat")
+                        ask_kwargs["memory_store"] = config.get("memory_store")
+                    status = active_ask_fn(**ask_kwargs)
                 except Exception as error:
                     self.send_json(500, {"error": str(error)})
                     return
@@ -155,6 +165,13 @@ def make_handler(config, *, ask_fn=ask):
                     200,
                     {
                         "query": query,
+                        "standalone_query": status.get("standalone_query"),
+                        "thread_id": status.get("thread_id"),
+                        "engine": status.get("engine", engine),
+                        "route": status.get("route"),
+                        "retries": status.get("retries", 0),
+                        "llm_calls": status.get("llm_calls"),
+                        "trace": status.get("trace", []),
                         "answer": status.get("text", ""),
                         "sources": sources,
                         "warnings": status.get("warnings", []),
@@ -166,6 +183,13 @@ def make_handler(config, *, ask_fn=ask):
                         },
                     },
                 )
+                return
+
+            if path == "/api/thread/clear":
+                thread_id = str(body.get("thread_id") or "").strip()
+                mem_store = config.get("memory_store")
+                cleared = mem_store.clear_thread(thread_id) if (mem_store and thread_id) else 0
+                self.send_json(200, {"ok": True, "cleared": cleared})
                 return
 
             if path == "/api/feedback":
@@ -195,11 +219,11 @@ def make_handler(config, *, ask_fn=ask):
     return Handler
 
 
-def serve(host, port, config, *, ask_fn=ask):
+def serve(host, port, config, *, ask_fn=None):
     server = ThreadingHTTPServer((host, port), make_handler(config, ask_fn=ask_fn))
     print(
         f"Apollo RAG web UI listening on http://{host}:{port}/ "
-        f"(collection={config['collection']}, feedback={config['feedback_log']})",
+        f"(collection={config['collection']}, engine={config.get('engine', 'single')}, feedback={config['feedback_log']})",
         flush=True,
     )
     try:

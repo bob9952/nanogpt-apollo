@@ -410,6 +410,9 @@ def lookup_sw3(db_path: Path, query: str, *, limit: int = 15, ver: str | None = 
                         (d["doc"],),
                     ).fetchall()
                     d["modes"] = [dict(m) for m in modes]
+            if "fdc002_rules" in tables:
+                for d in doc_hits:
+                    d["fdc002"] = _latest_fdc002_rules(conn, d["doc"], limit=12)
             result["doc_types"] = doc_hits
 
         # 8. PL/pgSQL functions
@@ -459,9 +462,88 @@ def lookup_sw3(db_path: Path, query: str, *, limit: int = 15, ver: str | None = 
 FORM_CODE_RE = re.compile(r"\b([A-Za-z]{3}\d{3}[A-Za-z]\d{3})\b")
 TABLE_CODE_RE = re.compile(r"\b([A-Za-z]{3}\d{3})\b")
 DOC_CODE_RE = re.compile(r"\b([A-Za-z]{1,4}\d{1,3}[A-Za-z]?)\b")
-ERR_CODE_RE = re.compile(r"\b(APL|ERR|ALR|WRN|INF|MSG)[:\s_-]([A-Za-z0-9]{3,12})\b", re.I)
+DOC_UPPER_RE = re.compile(r"\b([A-Z]{2,8}(?:_[A-Z0-9]{2,8})?)\b")
+ERR_CODE_RE = re.compile(r"\b(APL|ERR|ALR|WRN|INF|MSG|DMS|AUD|SCM002|CRM016)[:\s_-]([A-Za-z0-9_-]{2,16})\b", re.I)
 ERROR_HINT_RE = re.compile(r"(gre[šs]k|poruk|ravnote[žz]|ne\s+mo[žz]|blokir|zaklju[čc]|upozorenj|zabran)", re.I)
-DOC_CODE_IGNORE = frozenset({"G4", "G5", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11"})
+DOC_CODE_IGNORE = frozenset(
+    {
+        "G4",
+        "G5",
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9",
+        "V10",
+        "V11",
+        "V12",
+        "V13",
+        "DA",
+        "NE",
+        "OD",
+        "DO",
+        "ZA",
+        "PO",
+        "NA",
+        "SA",
+        "IZ",
+        "SE",
+        "LI",
+        "ILI",
+        "KOJI",
+        "KOJA",
+        "KOJE",
+        "KAKO",
+        "GDE",
+        "STA",
+        "ZASTO",
+        "PDV",
+        "PIB",
+        "RSD",
+        "EUR",
+        "USD",
+        "XML",
+        "PDF",
+        "CSV",
+        "SQL",
+        "ERP",
+        "CRM",
+        "DMS",
+        "SEF",
+        "NBS",
+        "KIF",
+        "KPR",
+        "BOM",
+        "LOV",
+        "SW3",
+    }
+)
+
+
+def _latest_fdc002_rules(conn: sqlite3.Connection, doc_code: str, *, limit: int = 10) -> list[dict]:
+    """Fetch POSFIN debit/credit rules from fdc002_rules for the latest dtpattern of `doc_code`."""
+    latest = conn.execute(
+        "SELECT MAX(dtpattern) FROM fdc002_rules WHERE UPPER(doc) = UPPER(?)",
+        (doc_code,),
+    ).fetchone()
+    max_dt = latest[0] if latest else None
+    if not max_dt:
+        return []
+    rows = conn.execute(
+        """
+        SELECT docmode, dtpattern, posfin, side, lacc, stif, stambase, stamcurr, note
+        FROM fdc002_rules
+        WHERE UPPER(doc) = UPPER(?) AND dtpattern = ? AND stif NOT LIKE '%1=0%'
+        ORDER BY docmode, posfin, side
+        LIMIT ?
+        """,
+        (doc_code, max_dt, limit),
+    ).fetchall()
+    return [dict(r) for r in rows]
 MENU_QUERY_STOPWORDS = frozenset(
     {
         *FTS_STOPWORDS,
@@ -532,10 +614,11 @@ def lookup_evidence_passages(
 
     form_hits_q = _unique_upper(FORM_CODE_RE.findall(term))
     table_hits_q = [t for t in _unique_upper(TABLE_CODE_RE.findall(term)) if not any(f.startswith(t) for f in form_hits_q)]
+    raw_docs = [*DOC_CODE_RE.findall(term), *DOC_UPPER_RE.findall(term)]
     doc_hits_q = [
         d
-        for d in _unique_upper(DOC_CODE_RE.findall(term))
-        if d not in DOC_CODE_IGNORE and d not in form_hits_q and d not in table_hits_q and len(d) <= 6
+        for d in _unique_upper(raw_docs)
+        if d not in DOC_CODE_IGNORE and d not in form_hits_q and d not in table_hits_q and len(d) <= 12
     ]
     err_pairs_q = [(tp.upper(), mess.upper()) for tp, mess in ERR_CODE_RE.findall(term)]
 
@@ -682,6 +765,18 @@ def lookup_evidence_passages(
                                 )
                             if storno:
                                 lines.append(f"  Storno veze (doc_c): {', '.join(storno[:6])}")
+                    if "fdc002_rules" in tables:
+                        f2_rows = _latest_fdc002_rules(conn, dcode, limit=8)
+                        if f2_rows:
+                            lines.append(
+                                f"  FDC002 stavke knjiženja (dtpattern={f2_rows[0]['dtpattern']}, mode={f2_rows[0]['docmode']}):"
+                            )
+                            for f2 in f2_rows:
+                                lacc_lbl = f2["lacc"] or "(prazno -> konto zaliha iz LIN003 / LIN001M001)"
+                                stif_lbl = f" | STIF: {f2['stif'][:90]}" if f2["stif"] and f2["stif"] != "1" else ""
+                                lines.append(
+                                    f"    POSFIN={f2['posfin']} SIDE={f2['side']} LACC={lacc_lbl} CURR={f2['stamcurr']}{stif_lbl}"
+                                )
                 passages.append(
                     {
                         "id": f"sw3_lookup:doc_types:{','.join(matched_codes)}",
