@@ -117,9 +117,42 @@ def _empty_result(query: str, *, available: bool) -> dict:
     }
 
 
-def lookup_sw3(db_path: Path, query: str, *, limit: int = 15) -> dict:
+def list_menu_versions(db_path: Path | str | None, *, limit: int = 30) -> list[dict]:
+    """Return available company/application versions (`ver`) from resolved_menus."""
+    if not db_path:
+        return []
+    path = Path(db_path)
+    if not path.is_file():
+        return []
+    conn = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
+    try:
+        tables = _tables(conn)
+        if "resolved_menus" not in tables:
+            return []
+        rows = conn.execute(
+            """
+            SELECT UPPER(TRIM(ver)) AS ver, COUNT(DISTINCT form) AS forms, COUNT(*) AS menus
+            FROM resolved_menus
+            WHERE COALESCE(TRIM(ver), '') <> ''
+            GROUP BY UPPER(TRIM(ver))
+            ORDER BY CASE WHEN UPPER(TRIM(ver)) = 'BASE' THEN 0
+                          WHEN UPPER(TRIM(ver)) = 'FIX' THEN 1
+                          ELSE 2 END,
+                     COUNT(*) DESC,
+                     UPPER(TRIM(ver))
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [{"ver": r[0], "forms": r[1], "menus": r[2]} for r in rows]
+    finally:
+        conn.close()
+
+
+def lookup_sw3(db_path: Path, query: str, *, limit: int = 15, ver: str | None = None) -> dict:
     """Search sw3_lookup.sqlite using FTS5 (when present) plus exact/substring matching."""
     term = (query or "").strip()
+    ver_clean = (ver or "").strip().upper()
     if not term:
         return _empty_result("", available=True)
     path = Path(db_path)
@@ -157,19 +190,25 @@ def lookup_sw3(db_path: Path, query: str, *, limit: int = 15) -> dict:
                 ).fetchall()
                 result["forms"] = [dict(r) for r in rows]
 
-        # 2. Resolved menus (with optional roles column)
+        # 2. Resolved menus (with optional roles column and optional ver filter)
         if "resolved_menus" in tables:
             mcols = _columns(conn, "resolved_menus")
             roles_expr = "roles" if "roles" in mcols else "'' AS roles"
+            ver_clause = "AND UPPER(ver) = ?" if ver_clean else ""
+            params = [like, like, like, like, like]
+            if ver_clean:
+                params.append(ver_clean)
+            params.append(limit)
             rows = conn.execute(
                 f"""
                 SELECT form, menu, ver, lang, code1, code2, title, path, {roles_expr}
                 FROM resolved_menus
-                WHERE form LIKE ? OR menu LIKE ? OR title LIKE ? OR path LIKE ? OR code1 LIKE ?
+                WHERE (form LIKE ? OR menu LIKE ? OR title LIKE ? OR path LIKE ? OR code1 LIKE ?)
+                  {ver_clause}
                 ORDER BY CASE WHEN lang = 'SER' THEN 0 ELSE 1 END, form, menu
                 LIMIT ?
                 """,
-                (like, like, like, like, like, limit),
+                params,
             ).fetchall()
             result["menus"] = [dict(r) for r in rows]
         elif "slc002" in tables:
@@ -421,8 +460,47 @@ FORM_CODE_RE = re.compile(r"\b([A-Za-z]{3}\d{3}[A-Za-z]\d{3})\b")
 TABLE_CODE_RE = re.compile(r"\b([A-Za-z]{3}\d{3})\b")
 DOC_CODE_RE = re.compile(r"\b([A-Za-z]{1,4}\d{1,3}[A-Za-z]?)\b")
 ERR_CODE_RE = re.compile(r"\b(APL|ERR|ALR|WRN|INF|MSG)[:\s_-]([A-Za-z0-9]{3,12})\b", re.I)
-ERROR_HINT_RE = re.compile(r"(gre[šs]k|poruk|ravnote[žz]|ne\s+mo[žz]|blokir|zaklju[čc]|storn)", re.I)
+ERROR_HINT_RE = re.compile(r"(gre[šs]k|poruk|ravnote[žz]|ne\s+mo[žz]|blokir|zaklju[čc]|upozorenj|zabran)", re.I)
 DOC_CODE_IGNORE = frozenset({"G4", "G5", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11"})
+MENU_QUERY_STOPWORDS = frozenset(
+    {
+        *FTS_STOPWORDS,
+        "apollu",
+        "apollo",
+        "sistem",
+        "sistemu",
+        "programu",
+        "formi",
+        "forma",
+        "forme",
+        "radi",
+        "uradim",
+        "treba",
+        "proverim",
+        "razlika",
+        "izmedju",
+        "između",
+        "postoji",
+        "postoje",
+        "svaki",
+        "sluzi",
+        "služi",
+        "koristi",
+        "koriste",
+    }
+)
+
+
+def _clean_menu_path(path: str) -> str:
+    text = (path or "").strip()
+    for prefix in (
+        "ROOT0 [nepoznat roditelj] -> KOREN SVIH MENIJA (ROOT) -> ",
+        "ROOT0 [nepoznat roditelj] -> ",
+        "KOREN SVIH MENIJA (ROOT) -> ",
+    ):
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+    return text
 
 
 def _unique_upper(values) -> list[str]:
@@ -436,13 +514,16 @@ def _unique_upper(values) -> list[str]:
     return out
 
 
-def lookup_evidence_passages(db_path: Path | str | None, query: str, *, max_passages: int = 2) -> list[dict]:
-    """Return compact structured SW3 lookup passages for exact codes/errors mentioned in a query.
+def lookup_evidence_passages(
+    db_path: Path | str | None, query: str, *, max_passages: int = 2, ver: str | None = None
+) -> list[dict]:
+    """Return compact structured SW3 lookup passages for exact codes/errors/menus mentioned in a query.
 
-    Only emits high-precision matches (exact doc_types, forms, tables, or error codes/messages)
-    so RAG context is enriched without injecting unrelated rows.
+    When `ver` (company/application version) is provided, checks that company's active
+    `resolved_menus` first so answers prioritize forms actually present in its menu.
     """
     term = (query or "").strip()
+    ver_clean = (ver or "").strip().upper()
     if not db_path or not term or max_passages <= 0:
         return []
     path = Path(db_path)
@@ -464,6 +545,86 @@ def lookup_evidence_passages(db_path: Path | str | None, query: str, *, max_pass
     try:
         tables = _tables(conn)
         has_fts = "sw3_fts" in tables
+
+        # 0. Active company menu-first lookup when `ver` is selected
+        if ver_clean and "resolved_menus" in tables and len(passages) < max_passages:
+            mcols = _columns(conn, "resolved_menus")
+            roles_sql = "roles" if "roles" in mcols else "'' AS roles"
+            menu_rows = []
+            matched_codes: list[str] = []
+            if form_hits_q:
+                ph = ",".join("?" for _ in form_hits_q)
+                menu_rows = conn.execute(
+                    f"""
+                    SELECT DISTINCT form, menu, code1, code2, title, path, {roles_sql}
+                    FROM resolved_menus
+                    WHERE UPPER(ver) = ? AND form IN ({ph})
+                    ORDER BY CASE WHEN lang = 'SER' THEN 0 ELSE 1 END, form, menu
+                    LIMIT 8
+                    """,
+                    (ver_clean, *form_hits_q),
+                ).fetchall()
+                matched_codes.extend(form_hits_q)
+            if not menu_rows and doc_hits_q:
+                ph = ",".join("?" for _ in doc_hits_q)
+                menu_rows = conn.execute(
+                    f"""
+                    SELECT DISTINCT form, menu, code1, code2, title, path, {roles_sql}
+                    FROM resolved_menus
+                    WHERE UPPER(ver) = ? AND (UPPER(code1) IN ({ph}) OR UPPER(code2) IN ({ph}))
+                    ORDER BY CASE WHEN lang = 'SER' THEN 0 ELSE 1 END, form, menu
+                    LIMIT 8
+                    """,
+                    (ver_clean, *doc_hits_q, *doc_hits_q),
+                ).fetchall()
+                matched_codes.extend(doc_hits_q)
+            if not menu_rows:
+                kw_tokens = [
+                    tok
+                    for tok in FTS_TOKEN_RE.findall(term)
+                    if len(tok) >= 4 and tok.lower() not in MENU_QUERY_STOPWORDS
+                ][:4]
+                if kw_tokens:
+                    like_clauses = " OR ".join("(title LIKE ? OR path LIKE ?)" for _ in kw_tokens)
+                    like_params: list[str] = [ver_clean]
+                    for tok in kw_tokens:
+                        stem = tok[: min(len(tok), 6)]
+                        like_params.extend((f"%{stem}%", f"%{stem}%"))
+                    menu_rows = conn.execute(
+                        f"""
+                        SELECT DISTINCT form, menu, code1, code2, title, path, {roles_sql}
+                        FROM resolved_menus
+                        WHERE UPPER(ver) = ? AND ({like_clauses})
+                        ORDER BY CASE WHEN lang = 'SER' THEN 0 ELSE 1 END,
+                                 CASE WHEN path LIKE '%[nepoznat roditelj]%' THEN 1 ELSE 0 END,
+                                 form, menu
+                        LIMIT 8
+                        """,
+                        like_params,
+                    ).fetchall()
+            if menu_rows:
+                lines = [f"Aktivne stavke menija za verziju/kompaniju `{ver_clean}`:"]
+                for mr in menu_rows[:8]:
+                    nice_path = _clean_menu_path(mr["path"])
+                    c1 = mr["code1"] or "!"
+                    c2 = mr["code2"] or "!"
+                    extra_c = f" [code1={c1}, code2={c2}]" if (c1 != "!" or c2 != "!") else ""
+                    lines.append(f"- Forma `{mr['form']}` | meni `{mr['menu']}`{extra_c}: {nice_path} -> {mr['title']}")
+                    if mr["form"] not in matched_codes:
+                        matched_codes.append(mr["form"])
+                passages.append(
+                    {
+                        "id": f"sw3_lookup:menu:{ver_clean}:{','.join(matched_codes[:4])}",
+                        "kind": "source",
+                        "path": "sw3_lookup.sqlite",
+                        "line_start": 1,
+                        "line_end": len(lines),
+                        "section": f"SW3 Aktivni meni ({ver_clean})",
+                        "scope": f"sw3_menu:{ver_clean}",
+                        "text": "\n".join(lines),
+                        "_matched_codes": tuple(matched_codes),
+                    }
+                )
 
         # 1. Exact document types + processes (cdc001 / cdc002)
         if doc_hits_q and "doc_types" in tables and len(passages) < max_passages:
@@ -555,13 +716,19 @@ def lookup_evidence_passages(db_path: Path | str | None, query: str, *, max_pass
                     if "resolved_menus" in tables:
                         mcols = _columns(conn, "resolved_menus")
                         roles_sql = "roles" if "roles" in mcols else "'' AS roles"
+                        ver_order = "CASE WHEN UPPER(ver) = ? THEN 0 ELSE 1 END," if ver_clean else ""
+                        mparams = [fcode]
+                        if ver_clean:
+                            mparams.append(ver_clean)
                         mrows = conn.execute(
-                            f"SELECT DISTINCT menu, path, {roles_sql} FROM resolved_menus WHERE form = ? ORDER BY CASE WHEN lang = 'SER' THEN 0 ELSE 1 END, menu LIMIT 3",
-                            (fcode,),
+                            f"SELECT DISTINCT ver, menu, path, {roles_sql} FROM resolved_menus WHERE form = ? ORDER BY {ver_order} CASE WHEN lang = 'SER' THEN 0 ELSE 1 END, menu LIMIT 3",
+                            mparams,
                         ).fetchall()
                         for mr in mrows:
                             role_s = f" | role: {mr['roles']}" if mr["roles"] else ""
-                            lines.append(f"  Meni `{mr['menu']}`: {mr['path']}{role_s}")
+                            lines.append(
+                                f"  Meni `{mr['menu']}` ({mr['ver']}): {_clean_menu_path(mr['path'])}{role_s}"
+                            )
                     if "function_messages" in tables:
                         msgs = conn.execute(
                             "SELECT DISTINCT tp, mess, resolved_dsc FROM function_messages WHERE form = ? AND resolved_dsc != '' LIMIT 4",
@@ -664,8 +831,9 @@ def lookup_evidence_passages(db_path: Path | str | None, query: str, *, max_pass
                     }
                 ]
                 if err_tokens:
-                    fts_expr = " OR ".join(f'"{t}"*' for t in err_tokens[:5])
-                    mids = _fts_ids(conn, "message", fts_expr, 3)
+                    and_expr = " AND ".join(f'"{t}"*' for t in err_tokens[:4]) if len(err_tokens) >= 2 else ""
+                    or_expr_err = " OR ".join(f'"{t}"*' for t in err_tokens[:5])
+                    mids = _fts_ids(conn, "message", and_expr, 3, or_expr=or_expr_err)
                     for mid in mids:
                         if ":" not in mid:
                             continue

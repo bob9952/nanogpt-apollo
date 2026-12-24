@@ -1,6 +1,7 @@
 """Query Chroma cosine rankings and cite the original validated passages."""
 
 import re
+import threading
 from pathlib import PurePosixPath
 from time import perf_counter
 
@@ -11,11 +12,71 @@ from .chroma import chroma_errors, connect
 from .index import check_collection, check_kind, collection_settings
 from .ollama import ContextTooLong
 from .pack import DomainPackConfig, load_pack
-from .ranking import RANKERS, bm25, reciprocal_rank_fusion
+from .ranking import RANKERS, BM25Index, reciprocal_rank_fusion
 from .rerank import rerank_scores, rubric_adjustment
 from .text import fold_text, meaningful_terms, normalized_words, search_words, stem_tokens
 
 _MANUAL_STUB = re.compile(r"^(?:sadr[zž]aj|contents|komentari|napomena|slika)\b[\d\s.:_-]*$", re.I)
+_CAPTION_ONLY_RE = re.compile(
+    r"^(?:prikaz\s+izve[šs]taja|po[čc]etni\s+izgled|krajnji\s+izgled|izgled\s+(?:date\s+)?forme|slika\s+\d+)\b",
+    re.I,
+)
+_HM_STUB_BODY_RE = re.compile(
+    r"^#+\s+.+?\*Putanja:[^*]+\*\s*(?:Osnovni\s+scenario\b(?!.*\b1\.)[^\n]{0,140})?$",
+    re.I | re.S,
+)
+
+_INDEX_CACHE_LOCK = threading.Lock()
+_ROUTED_INDEX_CACHE: dict[tuple, dict] = {}
+_HYBRID_INDEX_CACHE: dict[tuple, BM25Index] = {}
+_MAX_INDEX_CACHE = 8
+
+
+def clear_retrieval_cache() -> None:
+    """Clear in-memory BM25 / tokenization caches (useful in tests)."""
+    with _INDEX_CACHE_LOCK:
+        _ROUTED_INDEX_CACHE.clear()
+        _HYBRID_INDEX_CACHE.clear()
+
+
+def _pack_cache_key(cfg: DomainPackConfig) -> tuple:
+    return (cfg.name, cfg.version, cfg.retrieval.code_pattern)
+
+
+def _get_routed_index(chunks: dict, cfg: DomainPackConfig, cache_key: tuple | None) -> dict:
+    if cache_key is not None:
+        with _INDEX_CACHE_LOCK:
+            cached = _ROUTED_INDEX_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+
+    documents = {
+        identifier: route_terms(chunk["embedding_text"].removeprefix("passage: "), cfg)
+        for identifier, chunk in chunks.items()
+        if not manual_heading_only(chunk)
+    }
+    eligible = {identifier: chunks[identifier] for identifier in documents}
+    bm25_index = BM25Index(documents)
+    forms = containing_forms(chunks, cfg)
+    header_words = {
+        identifier: search_words(f"{chunk['path']} {chunk.get('section') or ''}")
+        for identifier, chunk in eligible.items()
+    }
+    body_words = {identifier: search_words(chunk["text"]) for identifier, chunk in eligible.items()}
+    built = {
+        "documents": documents,
+        "eligible": eligible,
+        "bm25_index": bm25_index,
+        "forms": forms,
+        "header_words": header_words,
+        "body_words": body_words,
+    }
+    if cache_key is not None:
+        with _INDEX_CACHE_LOCK:
+            if len(_ROUTED_INDEX_CACHE) >= _MAX_INDEX_CACHE:
+                _ROUTED_INDEX_CACHE.pop(next(iter(_ROUTED_INDEX_CACHE)))
+            _ROUTED_INDEX_CACHE[cache_key] = built
+    return built
 
 
 def manual_heading_only(chunk):
@@ -28,6 +89,10 @@ def manual_heading_only(chunk):
     if section and compact == " ".join(section.split()):
         return True
     if _MANUAL_STUB.fullmatch(compact):
+        return True
+    if len(compact) < 90 and _CAPTION_ONLY_RE.match(compact):
+        return True
+    if len(compact) < 220 and _HM_STUB_BODY_RE.fullmatch(compact):
         return True
     # Drop 1-word manual stubs (e.g. "Komentari") that carry no guidance.
     words = compact.split()
@@ -189,7 +254,7 @@ def _shortlist_ids(scored, limit):
     return sorted(scored, key=lambda identifier: (-scored[identifier], identifier))[:limit]
 
 
-def _is_near_duplicate(text: str, seen_sets: list[set[str]], threshold: float = 0.85) -> bool:
+def _is_near_duplicate(text: str, seen_sets: list[set[str]], threshold: float = 0.72) -> bool:
     tokens = search_words(text)
     if len(tokens) < 8:
         return False
@@ -200,7 +265,18 @@ def _is_near_duplicate(text: str, seen_sets: list[set[str]], threshold: float = 
     return False
 
 
-def routed_candidates(chunks, forms, topic, dense, lexical, limit, pack: DomainPackConfig | None = None):
+def routed_candidates(
+    chunks,
+    forms,
+    topic,
+    dense,
+    lexical,
+    limit,
+    pack: DomainPackConfig | None = None,
+    *,
+    header_words_map=None,
+    body_words_map=None,
+):
     """Rank the supplied topic, using exact codes first with bounded filter relaxation."""
     cfg = pack or load_pack()
     codes = form_codes(topic, cfg)
@@ -212,8 +288,14 @@ def routed_candidates(chunks, forms, topic, dense, lexical, limit, pack: DomainP
             if not candidate_codes:
                 continue
             for identifier, chunk in chunks.items():
-                header_words = search_words(f"{chunk['path']} {chunk.get('section') or ''}")
-                body_words = search_words(chunk["text"])
+                header_words = (
+                    header_words_map[identifier]
+                    if header_words_map is not None
+                    else search_words(f"{chunk['path']} {chunk.get('section') or ''}")
+                )
+                body_words = (
+                    body_words_map[identifier] if body_words_map is not None else search_words(chunk["text"])
+                )
                 section_matches = candidate_codes & (header_words | forms.get(identifier, set()))
                 matches = section_matches | (candidate_codes & body_words)
                 if matches:
@@ -241,22 +323,29 @@ def routed_candidates(chunks, forms, topic, dense, lexical, limit, pack: DomainP
     return sorted(scores, key=order), scores, set(exact)
 
 
-def routed_results(chunks, queries, vector_lists, *, top_k, pack: DomainPackConfig | None = None):
+def routed_results(chunks, queries, vector_lists, *, top_k, pack: DomainPackConfig | None = None, cache_key=None):
     cfg = pack or load_pack()
-    documents = {
-        identifier: route_terms(chunk["embedding_text"].removeprefix("passage: "), cfg)
-        for identifier, chunk in chunks.items()
-        if not manual_heading_only(chunk)
-    }
-    eligible = {identifier: chunks[identifier] for identifier in documents}
-    forms = containing_forms(chunks, cfg) if any(form_codes(topic, cfg) for topic in queries) else {}
+    idx = _get_routed_index(chunks, cfg, cache_key)
+    eligible = idx["eligible"]
+    bm25_index = idx["bm25_index"]
+    forms = idx["forms"] if any(form_codes(topic, cfg) for topic in queries) else {}
+    header_words_map = idx["header_words"]
+    body_words_map = idx["body_words"]
     shortlist = max(20, top_k)
     lists, scores, focuses = [], {}, {}
     for topic, vectors in zip(queries, vector_lists, strict=True):
         terms = topic_terms(topic, cfg)
-        lexical = bm25(documents, terms)
+        lexical = bm25_index.score(terms)
         ranked, topic_scores, code_matched = routed_candidates(
-            eligible, forms, topic, vectors, lexical, shortlist, pack=cfg
+            eligible,
+            forms,
+            topic,
+            vectors,
+            lexical,
+            shortlist,
+            pack=cfg,
+            header_words_map=header_words_map,
+            body_words_map=body_words_map,
         )
         lists.append(ranked)
         for identifier, score in topic_scores.items():
@@ -268,8 +357,8 @@ def routed_results(chunks, queries, vector_lists, *, top_k, pack: DomainPackConf
                 identifier
                 for identifier in ranked
                 if identifier in code_matched
-                or matching_facts(terms, set(documents[identifier])) >= 2
-                or (required and len(meaningful.intersection(documents[identifier])) >= required)
+                or matching_facts(terms, bm25_index.doc_term_sets.get(identifier, frozenset())) >= 2
+                or (required and len(meaningful.intersection(bm25_index.doc_term_sets.get(identifier, frozenset()))) >= required)
             ),
             None,
         )
@@ -287,7 +376,8 @@ def routed_results(chunks, queries, vector_lists, *, top_k, pack: DomainPackConf
         if len(results) >= top_k:
             break
         chunk = chunks[identifier]
-        if identifier not in focuses and _is_near_duplicate(chunk["text"], seen_texts):
+        dup_threshold = 0.85 if identifier in focuses else 0.72
+        if _is_near_duplicate(chunk["text"], seen_texts, threshold=dup_threshold):
             continue
         seen_texts.append(search_words(chunk["text"]))
         result = {
@@ -407,7 +497,10 @@ def search(
                 for phrase in queries
             ]
             if ranker == "routed":
-                results, uncovered = routed_results(selected, queries, vector_lists, top_k=top_k, pack=cfg)
+                routed_cache_key = (manifest["corpus_fingerprint"], kind, _pack_cache_key(cfg))
+                results, uncovered = routed_results(
+                    selected, queries, vector_lists, top_k=top_k, pack=cfg, cache_key=routed_cache_key
+                )
                 return {
                     "query": query,
                     "kind": kind,
@@ -427,13 +520,24 @@ def search(
             if ranker == "dense":
                 scores = vector_scores
             else:
-                documents = {
-                    identifier: lexical_terms(chunk["embedding_text"].removeprefix("passage: "), cfg)
-                    for identifier, chunk in selected.items()
-                    if not manual_heading_only(chunk)
-                }
-                lexical_lists = [bm25(documents, set(lexical_terms(phrase, cfg))) for phrase in queries]
-                exact = exact_matches({identifier: selected[identifier] for identifier in documents}, query, cfg)
+                hybrid_key = (manifest["corpus_fingerprint"], kind, _pack_cache_key(cfg))
+                with _INDEX_CACHE_LOCK:
+                    hybrid_idx = _HYBRID_INDEX_CACHE.get(hybrid_key)
+                if hybrid_idx is None:
+                    documents = {
+                        identifier: lexical_terms(chunk["embedding_text"].removeprefix("passage: "), cfg)
+                        for identifier, chunk in selected.items()
+                        if not manual_heading_only(chunk)
+                    }
+                    hybrid_idx = BM25Index(documents)
+                    with _INDEX_CACHE_LOCK:
+                        if len(_HYBRID_INDEX_CACHE) >= _MAX_INDEX_CACHE:
+                            _HYBRID_INDEX_CACHE.pop(next(iter(_HYBRID_INDEX_CACHE)))
+                        _HYBRID_INDEX_CACHE[hybrid_key] = hybrid_idx
+                lexical_lists = [hybrid_idx.score(set(lexical_terms(phrase, cfg))) for phrase in queries]
+                exact = exact_matches(
+                    {identifier: selected[identifier] for identifier in hybrid_idx.doc_term_sets}, query, cfg
+                )
                 shortlist = max(20, top_k)
                 dense_ranks = [_shortlist_ids(scored, shortlist) for scored in vector_lists]
                 lexical_ranks = [_shortlist_ids(scored, shortlist) for scored in lexical_lists]

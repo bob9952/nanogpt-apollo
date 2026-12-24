@@ -36,6 +36,16 @@ header {
 }
 
 header h1 { margin: 0; font-size: 1.25rem; font-weight: 600; }
+.header-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ver-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--muted); }
+.ver-wrap select {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font: inherit;
+}
 .meta { font-size: 0.82rem; color: var(--muted); }
 
 .examples { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }

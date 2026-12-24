@@ -15,6 +15,16 @@ FOCUS_EXCERPT_BYTES = 800
 CITATION_GROUP_RE = re.compile(r"\[([^\[\]]+)\]")
 CITATION_ITEM_RE = re.compile(r"\bP(\d+)\b")
 CITATION_LIST_RE = re.compile(r"\s*P\d+(?:\s*[,;/]\s*P\d+)*\s*")
+REFUSAL_ANSWER_RE = re.compile(
+    r"(?:nema\s+prona[đd]enih\s+dokaza|nema\s+dokaza\s+u\s+dostavljen|nije\s+pokriven|nema\s+odlomka|"
+    r"nema\s+podataka\s+u\s+dostavljen|potrebno\s+je\s+dostaviti|no\s+evidence\s+found)",
+    re.I,
+)
+
+
+def is_refusal_answer(text: str) -> bool:
+    """Detect a clean grounded refusal so we do not show a false missing-citation warning."""
+    return bool(REFUSAL_ANSWER_RE.search(text or ""))
 
 
 def extract_citations(text: str) -> set[str]:
@@ -56,7 +66,7 @@ def answer_system(routed, pack: DomainPackConfig | None = None):
     return (cfg.prompts.routed_system if routed else cfg.prompts.system).strip()
 
 
-def answer_prompt(query, sources, *, topics=()):
+def answer_prompt(query, sources, *, topics=(), ver=None):
     # JSON escapes embedded delimiters/newlines. The system message defines its role.
     prompt = {
         "pitanje": query,
@@ -72,6 +82,8 @@ def answer_prompt(query, sources, *, topics=()):
             for source in sources
         ],
     }
+    if ver:
+        prompt["aktivna_verzija_kompanije"] = ver
     if topics:
         covered = {topic for source in sources for topic in source.get("search_focus", ())}
         prompt["nepokrivene_teme"] = [topic for topic in topics if topic not in covered]
@@ -196,9 +208,11 @@ def ask(
     chat=None,
     pack: DomainPackConfig | None = None,
     lookup_db=None,
+    ver=None,
 ):
     started = perf_counter()
     cfg = pack or load_pack()
+    ver_clean = (ver or "").strip().upper() or None
     search_query = rewrite_query(query, chat)
     options = {"top_k": top_k, "kind": kind, "ranker": ranker, "subqueries": subqueries, "pack": cfg}
     if chroma_host is not None:
@@ -209,7 +223,12 @@ def ask(
     results = list(retrieval["results"])
     search_focuses = tuple(retrieval.get("search_focuses", ()))
     if lookup_db:
-        extra = lookup_evidence_passages(lookup_db, search_query, max_passages=2)
+        extra = lookup_evidence_passages(
+            lookup_db,
+            search_query,
+            max_passages=3 if ver_clean else 2,
+            ver=ver_clean,
+        )
         for passage in extra:
             codes = passage.pop("_matched_codes", ())
             matched_focuses = [
@@ -219,7 +238,10 @@ def ask(
             ]
             if matched_focuses:
                 passage["search_focus"] = matched_focuses
-            results.append(passage)
+            if passage.get("scope", "").startswith("sw3_menu:"):
+                results.insert(0, passage)
+            else:
+                results.append(passage)
     return answer_from_results(
         query,
         results,
@@ -230,6 +252,7 @@ def ask(
         search_focuses=search_focuses,
         routed=ranker == "routed",
         pack=cfg,
+        ver=ver_clean,
     )
 
 
@@ -244,6 +267,7 @@ def answer_from_results(
     search_focuses=(),
     routed=False,
     pack: DomainPackConfig | None = None,
+    ver=None,
 ):
     if started is None:
         started = perf_counter()
@@ -298,7 +322,9 @@ def answer_from_results(
     if set(search_focuses) - covered:
         status["warnings"].append("Za jednu ili više tema pretrage nedostaje odlomak u kontekstu odgovora.")
     try:
-        for record in ollama.generate(answer_prompt(query, sources, topics=topics), answer_system(routed, cfg)):
+        for record in ollama.generate(
+            answer_prompt(query, sources, topics=topics, ver=ver), answer_system(routed, cfg)
+        ):
             text = record.get("response", "")
             if text:
                 if status["first_text_seconds"] is None:
@@ -335,7 +361,7 @@ def answer_from_results(
             + ", ".join(f"[P{value}]" for value in unknown)
             + "; ove reference nemaju potporu."
         )
-    if status["text"].strip() and not cited.intersection(known):
+    if status["text"].strip() and not cited.intersection(known) and not is_refusal_answer(status["text"]):
         status["warnings"].append("Odgovor nema vazecu oznaku odlomka; tvrdnje zasnovane na izvorima nisu proverene.")
     if status.get("done_reason") == "length":
         status["warnings"].append(

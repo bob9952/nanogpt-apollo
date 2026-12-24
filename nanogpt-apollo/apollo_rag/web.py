@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .answers import ask
-from .lookup import lookup_sw3
+from .lookup import list_menu_versions, lookup_sw3
 
 MAX_BODY_BYTES = 65536
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -74,6 +74,7 @@ def make_handler(config, *, ask_fn=ask):
                 return
             if path == "/api/health":
                 lookup_db = config.get("lookup_db")
+                has_lookup = bool(lookup_db and Path(lookup_db).is_file())
                 self.send_json(
                     200,
                     {
@@ -82,13 +83,15 @@ def make_handler(config, *, ask_fn=ask):
                         "ranker": config["ranker"],
                         "kind": config["kind"],
                         "model": config["chat"].chat_model if config.get("chat") else config["ollama"].chat_model,
-                        "lookup_available": bool(lookup_db and Path(lookup_db).is_file()),
+                        "lookup_available": has_lookup,
+                        "versions": list_menu_versions(lookup_db) if has_lookup else [],
                     },
                 )
                 return
             if path == "/api/lookup":
                 qs = parse_qs(urlsplit(self.path).query)
                 query = (qs.get("q") or [""])[0].strip()
+                ver = (qs.get("ver") or [""])[0].strip() or None
                 lookup_db = config.get("lookup_db")
                 if not lookup_db or not Path(lookup_db).is_file():
                     self.send_json(
@@ -96,7 +99,7 @@ def make_handler(config, *, ask_fn=ask):
                     )
                     return
                 try:
-                    self.send_json(200, lookup_sw3(Path(lookup_db), query))
+                    self.send_json(200, lookup_sw3(Path(lookup_db), query, ver=ver))
                 except Exception as error:
                     self.send_json(500, {"error": str(error)})
                 return
@@ -112,11 +115,12 @@ def make_handler(config, *, ask_fn=ask):
 
             if path == "/api/ask":
                 query = str(body.get("query") or "").strip()
+                ver = str(body.get("ver") or "").strip() or None
                 if not query:
                     self.send_json(400, {"error": "Query is required"})
                     return
                 try:
-                    status = ask_fn(
+                    ask_kwargs = dict(
                         corpus=config["corpus"],
                         collection=config["collection"],
                         query=query,
@@ -130,6 +134,9 @@ def make_handler(config, *, ask_fn=ask):
                         pack=config.get("pack"),
                         lookup_db=config.get("lookup_db"),
                     )
+                    if ver:
+                        ask_kwargs["ver"] = ver
+                    status = ask_fn(**ask_kwargs)
                 except Exception as error:
                     self.send_json(500, {"error": str(error)})
                     return

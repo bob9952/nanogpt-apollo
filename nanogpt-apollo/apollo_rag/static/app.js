@@ -7,6 +7,8 @@ const lookupPanel = document.getElementById('lookupPanel');
 const lookupForm = document.getElementById('lookupForm');
 const lookupInput = document.getElementById('lookupInput');
 const lookupResults = document.getElementById('lookupResults');
+const verWrap = document.getElementById('verWrap');
+const verSelect = document.getElementById('verSelect');
 let appMeta = {};
 
 fetch('./api/health')
@@ -15,6 +17,15 @@ fetch('./api/health')
     appMeta = d;
     statusEl.textContent = `${d.model} · ${d.collection} · ${d.ranker}`;
     if (d.lookup_available) lookupPanel.hidden = false;
+    if (Array.isArray(d.versions) && d.versions.length && verSelect && verWrap) {
+      d.versions.forEach(v => {
+        const opt = document.createElement('option');
+        opt.value = v.ver;
+        opt.textContent = `${v.ver} (${v.forms} formi)`;
+        verSelect.appendChild(opt);
+      });
+      verWrap.hidden = false;
+    }
   })
   .catch(() => {
     statusEl.textContent = 'Veza sa serverom nije dostupna';
@@ -57,10 +68,12 @@ formEl.addEventListener('submit', async e => {
   historyEl.prepend(card);
 
   try {
+    const selectedVer = verSelect ? verSelect.value : '';
+    const askPayload = selectedVer ? { query: q, ver: selectedVer } : { query: q };
     const res = await fetch('./api/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: q }),
+      body: JSON.stringify(askPayload),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -130,7 +143,9 @@ lookupForm.addEventListener('submit', async e => {
   if (!q) return;
   lookupResults.innerHTML = '<div class="meta">Pretraga SQLite baze...</div>';
   try {
-    const res = await fetch('./api/lookup?q=' + encodeURIComponent(q));
+    const selectedVer = verSelect ? verSelect.value : '';
+    const verParam = selectedVer ? '&ver=' + encodeURIComponent(selectedVer) : '';
+    const res = await fetch('./api/lookup?q=' + encodeURIComponent(q) + verParam);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     const parts = [];

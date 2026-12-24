@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 from .chunks import embedding_text
@@ -9,6 +10,28 @@ from .inputs import linked, sha256
 from .prepare import json_bytes
 
 ARTIFACTS = {"chunks.jsonl", "exclusions.jsonl", "sample_passages.md"}
+
+_CACHE_LOCK = threading.Lock()
+_BUNDLE_CACHE: dict[tuple, tuple[dict, list[dict]]] = {}
+_MAX_CACHED_BUNDLES = 4
+
+
+def clear_bundle_cache() -> None:
+    """Clear the in-memory verified corpus cache (useful in tests)."""
+    with _CACHE_LOCK:
+        _BUNDLE_CACHE.clear()
+
+
+def _bundle_stat_key(directory: Path) -> tuple | None:
+    """Build a cache key from path + (size, mtime_ns, ino) of manifest and all artifacts."""
+    sig = [str(directory)]
+    for name in ("manifest.json", *sorted(ARTIFACTS)):
+        path = directory / name
+        if linked(path):
+            return None
+        st = path.stat()
+        sig.append((name, st.st_size, st.st_mtime_ns, st.st_ino))
+    return tuple(sig)
 
 
 def local_path(value):
@@ -23,6 +46,17 @@ def local_path(value):
 
 def load_bundle(directory):
     directory = local_path(directory)
+    try:
+        cache_key = _bundle_stat_key(directory)
+    except OSError:
+        cache_key = None
+
+    if cache_key is not None:
+        with _CACHE_LOCK:
+            cached = _BUNDLE_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+
     try:
         manifest_path = directory / "manifest.json"
         if linked(manifest_path):
@@ -87,4 +121,10 @@ def load_bundle(directory):
         raise ValueError(
             "Corpus bundle is missing, corrupt, or incompatible; prepare or copy a complete schema-1 bundle"
         ) from None
+
+    if cache_key is not None:
+        with _CACHE_LOCK:
+            if len(_BUNDLE_CACHE) >= _MAX_CACHED_BUNDLES:
+                _BUNDLE_CACHE.pop(next(iter(_BUNDLE_CACHE)))
+            _BUNDLE_CACHE[cache_key] = (manifest, chunks)
     return manifest, chunks

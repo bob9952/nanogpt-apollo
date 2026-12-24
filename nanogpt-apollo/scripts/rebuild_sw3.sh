@@ -110,6 +110,15 @@ if [[ -d "$ROOT/docs/g5-modules" ]]; then
     manuals+=(--manual "/g5docs/$rel")
   done < <(find "$ROOT/docs/g5-modules" -type f -name '*.md' -print0 | sort -z)
 fi
+G5_MANUAL_MOUNT=()
+if [[ -d "$ROOT/docs/g5-manual" ]]; then
+  G5_MANUAL_MOUNT=(-v "$ROOT/docs/g5-manual:/g5manual:ro")
+  while IFS= read -r -d '' f; do
+    [[ "$(basename "$f")" == "README.md" ]] && continue
+    rel="${f#"$ROOT/docs/g5-manual/"}"
+    manuals+=(--manual "/g5manual/$rel")
+  done < <(find "$ROOT/docs/g5-manual" -type f -name '*.md' -print0 | sort -z)
+fi
 HM_MOUNT=()
 if [[ -d "$HM_DIR" ]]; then
   HM_MOUNT=(-v "$HM_DIR:/hmdocs:ro")
@@ -134,6 +143,7 @@ APOLLO_CORPUS_DIR="$ROOT/data/private" docker compose run --rm \
   -v "$SW3_DIR/source:/sw3:ro" \
   "${CARD_MOUNT[@]}" \
   "${G5_MOUNT[@]}" \
+  "${G5_MANUAL_MOUNT[@]}" \
   "${HM_MOUNT[@]}" \
   -v "$ROOT/data/private:/prepared" \
   -v "$ROOT/.cache/huggingface:/tokenizer-cache" \

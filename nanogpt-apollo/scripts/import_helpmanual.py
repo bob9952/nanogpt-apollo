@@ -187,6 +187,8 @@ def convert_helpmanual(
     *,
     overwrite: bool = False,
     skip_chapters: frozenset[str] = SKIP_CHAPTERS,
+    only_chapter: str | None = None,
+    split_children: bool = False,
 ) -> dict:
     toc_path = input_dir / "Maps" / "table_of_contents.xml"
     topics_dir = input_dir / "Topics"
@@ -239,10 +241,25 @@ def convert_helpmanual(
         for child in node.findall("topicref"):
             walk(child, next_crumbs, node_build, sections)
 
-    for top_ref in toc_root.findall("topicref"):
+    top_nodes = list(toc_root.findall("topicref"))
+    if only_chapter:
+        want = only_chapter.strip().lower()
+        matched = [
+            n
+            for n in top_nodes
+            if (_clean_inline(n.findtext("caption") or "") or n.attrib.get("href", "")).lower() == want
+        ]
+        if not matched:
+            raise ValueError(f"Chapter {only_chapter!r} not found in {toc_path}")
+        if split_children:
+            top_nodes = list(matched[0].findall("topicref"))
+        else:
+            top_nodes = matched
+
+    for top_ref in top_nodes:
         chap_title = _clean_inline(top_ref.findtext("caption") or "") or top_ref.attrib.get("href", "") or "Poglavlje"
         chap_build = (top_ref.attrib.get("build") or "").strip()
-        if chap_title.lower() in skip_chapters or _should_skip_build(chap_build):
+        if not only_chapter and (chap_title.lower() in skip_chapters or _should_skip_build(chap_build)):
             skipped_chapters += 1
             continue
 
@@ -309,9 +326,21 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Convert Help+Manual XML project to clean per-chapter Markdown")
     parser.add_argument("--input", type=Path, default=Path(r"D:\doc\dokumentacija v1.0"))
     parser.add_argument("--output", type=Path, default=ROOT / "data" / "inputs" / "helpmanual-md")
+    parser.add_argument("--only-chapter", default=None, help="Export only this top-level TOC chapter (e.g. 'G5 DOCS')")
+    parser.add_argument(
+        "--split-children",
+        action="store_true",
+        help="When --only-chapter is set, emit one Markdown file per direct child module under that chapter",
+    )
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args(argv)
-    stats = convert_helpmanual(args.input.resolve(), args.output.resolve(), overwrite=args.overwrite)
+    stats = convert_helpmanual(
+        args.input.resolve(),
+        args.output.resolve(),
+        overwrite=args.overwrite,
+        only_chapter=args.only_chapter,
+        split_children=args.split_children,
+    )
     print(
         f"Converted {stats['topics']} Help+Manual topics into {stats['files']} Markdown files "
         f"({stats['bytes'] / 1024:.1f} KB) at {args.output.resolve()} "
